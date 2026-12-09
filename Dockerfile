@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 
 # 1. Build the app (all deps).
-FROM oven/bun:1.4.4 AS builder
+FROM oven/bun:1.4.5 AS builder
 WORKDIR /app
 COPY package.json bun.lock ./
 RUN bun install --frozen-lockfile
@@ -9,14 +9,14 @@ COPY . .
 RUN bun run build
 
 # 2. Production-only dependencies.
-FROM oven/bun:1.4.4 AS prod-deps
+FROM oven/bun:1.4.5 AS prod-deps
 WORKDIR /app
 COPY package.json bun.lock ./
 RUN bun install --frozen-lockfile --production --omit=peer
 
 # 3. Runtime image. Same image runs both the web app and the worker
 #    (different start commands per Railway service).
-FROM oven/bun:1.4.4 AS runtime-system
+FROM oven/bun:1.4.5 AS runtime-system
 USER root
 ARG RAILWAY_GIT_COMMIT_SHA=local
 COPY scripts/prune-runtime-packages.sh /prune-runtime-packages.sh
