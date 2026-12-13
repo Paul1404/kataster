@@ -71,7 +71,7 @@
     "@tailwindcss/vite": "^4.3.4",
     "@tanstack/router-plugin": "^1.170.1",
     "@types/bun": "^1.4.4",
-    "@types/leaflet": "^1.9.22",
+    "@types/leaflet": "^1.9.23",
     "@types/node": "^26.6.6",
     "@types/pg": "^8.23.1",
     "@types/react": "^19.3.0",
