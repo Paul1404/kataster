@@ -59,6 +59,7 @@ function count(value: unknown) {
 // Namespace classification is for display only. Ownership never follows from it.
 const platformNamespaces = new Set([
   "longhorn-system",
+  "garage",
   "cert-manager",
   "ingress-nginx",
   "velero",
@@ -75,7 +76,7 @@ function isPlatform(namespace: string) {
   return (
     platformNamespaces.has(namespace) ||
     /^(kube|cattle|fleet|rancher)-/.test(namespace) ||
-    /(^|-)(ingress|promotion|shared-storage|external-dns)$/.test(namespace)
+    /(^|-)(ingress|promotion|helpers|shared-storage|external-dns)$/.test(namespace)
   );
 }
 
