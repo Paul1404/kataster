@@ -59,8 +59,7 @@ Historische Kosten werden dabei nicht gelöscht oder rückwirkend auf null geset
 werden nur übernommen, wenn vorhanden. Fehlende Beträge werden nicht als null
 interpretiert. B2 wird im Poolnamen als Speicherschätzung gekennzeichnet und
 mit `estimated: true` gespeichert. Die Werte beschreiben monatlichen Betrieb,
-keinen Zahlungsnachweis und keine Gründungs-EÜR. Bei einem Mischhost verteilt
-der Pool Kosten auf Container und die unmittelbar zugehörigen Postfächer.
+keinen Zahlungsnachweis und keine Gründungs-EÜR. Die B2-Schätzung gehört zum Backup des Clusters.
 
 Die B2-Basis ist das erwartete gespeicherte Volumen, keine Multiplikation der
 Anzahl täglicher Vollbackups: restic dedupliziert. Zum 25.10.2026 nennt Backblaze
@@ -83,10 +82,17 @@ beenden keine Verträge.
 Der erste Abgleich im neuen Monat übernimmt den letzten Plan. Die enthaltenen
 Hosts erzeugen keine zusätzlichen Einzelkosten. Bestehende automatische
 Hostpreise werden im laufenden Monat ersetzt. Manuelle Zuweisungen auf diesen
-Einzelpools müssen vorher geklärt werden. Nach manuellen Anteilen verteilt
-Kataster den Rest gleichmäßig auf aktive Container und Postfächer des logischen
-Hosts. Für diese Objekte liegen keine vergleichbaren Verbrauchswerte vor.
-Anteile ohne Eigentümer zählen zum Eigenaufwand.
+Einzelpools müssen vorher geklärt werden. Die verbleibenden Kosten
+für Contabo und B2 zählen nach manueller Verteilung zum Eigenaufwand.
+
+### Vertex-Inventar
+
+Der Kostenplan unterscheidet den logischen Cluster von den VPS-Knoten.
+Der Exporter meldet je Containerdefinition den Namespace in `site` und
+Controller-Typ, Controller-Name und Containername in `name`. Die Ansicht
+`/vertex` gruppiert diese Definitionen je Namespace und Controller. Der
+Bericht enthält keine Zuordnung laufender Pods zu einzelnen Knoten.
+Technische Einträge bleiben außerhalb der Kundenzuordnung.
 
 ### Wiederkehrende B2-Schätzung
 

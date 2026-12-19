@@ -47,14 +47,36 @@ it.skipIf(!process.env.KATASTER_VERTEX_SOCKET)(
         "worker",
       );
     try {
+      await db.insert(customers).values({ id: "owner", name: "Example" });
+      // These rows predate the rule that prevents assigning infrastructure.
+      const hostname = "cluster.example.test";
+      await db.insert(resources).values({
+        type: "host",
+        provider: "other",
+        name: hostname,
+        externalId: hostname,
+        ownerCustomerId: "owner",
+      });
       const { hostId: clusterId } = await report("cluster");
       const { hostId: node } = await report("node");
-      await db.insert(customers).values({ id: "owner", name: "Example" });
-      await assignOwnerWithHistory({
-        resourceIds: [clusterId],
-        customerId: "owner",
-        actor: "worker",
-      });
+      await db.insert(resources).values([
+        {
+          type: "backup",
+          provider: "backblaze",
+          name: "Backup",
+          externalId: `${hostname}/mail`,
+          parentResourceId: clusterId,
+          ownerCustomerId: "owner",
+        },
+        {
+          type: "container",
+          provider: "contabo",
+          name: "app",
+          externalId: `${hostname}/shop/deployments/web/app`,
+          parentResourceId: clusterId,
+          ownerCustomerId: "owner",
+        },
+      ]);
       await db.transaction((tx) =>
         writePlan(tx, periodOf(new Date()), {
           clusterId,
@@ -84,7 +106,7 @@ it.skipIf(!process.env.KATASTER_VERTEX_SOCKET)(
       });
       expect(rows.find((r) => r.id === node)?.metadata.vertex).toEqual({ role: "node", clusterId });
       const template = rows.find((r) => r.type === "container")!;
-      expect(template.ownerCustomerId).toBeNull();
+      expect(template.ownerCustomerId).toBe("owner");
       expect(template.metadata).toMatchObject({
         site: "shop",
         name: "deployments/web/app",
@@ -99,14 +121,22 @@ it.skipIf(!process.env.KATASTER_VERTEX_SOCKET)(
         },
       });
       const backup = rows.find((r) => r.type === "backup")!;
-      expect(backup.ownerCustomerId).toBeNull();
-      await assignOwnerWithHistory({
-        resourceIds: [backup.id, template.id],
-        customerId: "owner",
-        actor: "worker",
-      });
+      expect(backup.ownerCustomerId).toBe("owner");
+      await expect(
+        assignOwnerWithHistory({
+          resourceIds: [backup.id, template.id],
+          customerId: null,
+          actor: "worker",
+        }),
+      ).rejects.toMatchObject({ code: "BAD_REQUEST" });
       await report("cluster", true);
       const legacy = await report("legacy", true);
+      const fresh = await db
+        .select()
+        .from(resources)
+        .where(eq(resources.parentResourceId, legacy.hostId));
+      expect(fresh).toHaveLength(2);
+      expect(fresh.every((r) => r.ownerCustomerId === null)).toBe(true);
       await setResourceStatus({
         resourceIds: [legacy.hostId],
         status: "decommissioned",
