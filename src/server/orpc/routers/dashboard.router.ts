@@ -11,6 +11,8 @@ import {
   or,
   sql,
 } from "drizzle-orm";
+import { customerAttention, poolAttention } from "../../../lib/cockpit-actions";
+import { isCustomerResource } from "../../../lib/customer-scope";
 import { loadMarginReport, loadReadiness } from "../../billing/service";
 import { enabledSource } from "../../connectors/source-filter";
 import type { CheckStatus } from "../../connectors/types";
@@ -28,6 +30,7 @@ import { checksQueue } from "../../queue/checks.queue";
 import { readWorkerHeartbeat } from "../../queue/heartbeat";
 import { mailPollQueue } from "../../queue/mail-poll.queue";
 import { authed } from "../base";
+import { loadSourceCoverage } from "./dashboard-sources";
 
 const EXPIRY_SOON_DAYS = 45;
 const WORKER_ALIVE_MS = 60_000;
@@ -405,18 +408,13 @@ export const dashboardRouter = {
     return { nodes, edges: [...explicitEdges, ...derivedEdges], unplacedAssets };
   }),
 
-  // The operator cockpit: money for the period, everything that needs a human,
-  // the inventory rollup, the newest audit-trail entries and a demoted
-  // monitoring strip. One payload so the dashboard is a single round trip.
+  sources: authed.handler(() => loadSourceCoverage(periodOf(new Date()))),
   cockpit: authed.handler(async () => {
     const period = periodOf(new Date());
     const [margin, readiness, sourceRows, inventoryRows, changeRows] = await Promise.all([
       loadMarginReport(period),
       loadReadiness(period),
-      db
-        .select({ status: assets.lastStatus, checkedAt: assets.lastCheckedAt })
-        .from(assets)
-        .where(enabledSource),
+      loadSourceCoverage(period),
       db
         .select({ type: resources.type, count: sql<number>`count(*)::int` })
         .from(resources)
@@ -448,17 +446,16 @@ export const dashboardRouter = {
         overheadCents: margin.unallocatedCostCents,
       },
       attention: {
-        unassignedCount: readiness.unassigned.filter((r) => r.costCents > 0).length,
-        unassignedCostCents: readiness.unassignedCostCents,
+        ...customerAttention(readiness.unassigned),
         unpricedCount: readiness.unpriced.length,
-        uncoveredPoolCount: readiness.uncoveredPools.length,
-        uncoveredPoolCents: readiness.uncoveredPools.reduce((sum, p) => sum + p.amountCents, 0),
-        incompleteSourceCount: sourceRows.filter(
-          (r) =>
-            r.status !== "up" || !r.checkedAt || Date.now() - r.checkedAt.getTime() > 3_600_000,
-        ).length,
+        ...poolAttention(readiness.uncoveredPools),
+        incompleteSourceCount: sourceRows.incompleteSourceCount,
       },
-      inventory: inventoryRows.sort((a, b) => b.count - a.count || a.type.localeCompare(b.type)),
+      coverage: sourceRows.coverage,
+      nodeCount: sourceRows.vertex?.nodes.length ?? null,
+      inventory: inventoryRows
+        .filter((row) => isCustomerResource(row.type))
+        .sort((a, b) => b.count - a.count || a.type.localeCompare(b.type)),
       changes: changeRows,
     };
   }),
