@@ -11,6 +11,7 @@ import { costsRouter } from "../orpc/routers/costs.router";
 import { pruneStaleCIs } from "../resources/ci";
 import { assignOwnerWithHistory } from "../resources/history";
 import { refreshAutoAllocations } from "./auto-allocate";
+import { backupLabel } from "./backblaze";
 import { clusterTotal, writePlan } from "./contabo";
 
 vi.mock("../auth", () => ({
@@ -140,6 +141,51 @@ it.skipIf(!process.env.KATASTER_TEST_SOCKET)(
       expect(
         await db.select().from(costAllocations).where(eq(costAllocations.period, period)),
       ).toHaveLength(3);
+
+      const hostname = "backup.example.test";
+      const backupReport = (backupMonthlyCents?: number) =>
+        ingestHostSnapshot(
+          {
+            hostname,
+            observedAt: new Date().toISOString(),
+            os: "Linux",
+            mailboxes: [],
+            containers: [],
+            hostMonthlyCents: 0,
+            backupMonthlyCents,
+            backup: { lastSuccessAt: null, snapshotId: null, accountCount: 0, packedBytes: 0 },
+          },
+          "worker",
+        );
+      expect((await backupReport()).costsComplete).toBe(false);
+      const [backup] = await db.select().from(resources).where(eq(resources.type, "backup"));
+      await db.insert(providerCosts).values({
+        provider: "backblaze",
+        label: backupLabel(hostname),
+        period: "2030-03",
+        amountCents: 203,
+        resourceId: backup!.id,
+        metadata: { estimated: true, recurring: true },
+      });
+      vi.setSystemTime(new Date("2030-04-01T00:01:00Z"));
+      expect((await backupReport()).costsComplete).toBe(true);
+      vi.setSystemTime(new Date("2030-04-01T00:02:00Z"));
+      expect((await backupReport()).costsComplete).toBe(true);
+      const backupPools = () =>
+        db
+          .select()
+          .from(providerCosts)
+          .where(eq(providerCosts.provider, "backblaze"))
+          .orderBy(providerCosts.period);
+      expect(await backupPools()).toMatchObject([
+        { amountCents: 203 },
+        { period: "2030-04", amountCents: 203 },
+      ]);
+      vi.setSystemTime(new Date("2030-04-01T00:03:00Z"));
+      expect((await backupReport(0)).costsComplete).toBe(true);
+      vi.setSystemTime(new Date("2030-05-01T00:01:00Z"));
+      expect((await backupReport()).costsComplete).toBe(false);
+      expect(await backupPools()).toMatchObject([{ amountCents: 203 }, { amountCents: 0 }]);
     } finally {
       vi.useRealTimers();
       await pool.end();

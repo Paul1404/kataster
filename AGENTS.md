@@ -269,3 +269,7 @@ for a covered node or the logical host. Carry the latest plan forward under the
 period lock. Inventory retirement does not cancel a contract. Split the remaining
 pool equally across active containers and mailboxes after manual shares because
 host reports lack comparable usage data. Unowned shares stay in overhead.
+
+B2 estimates roll forward only on inventory ingestion for the matching active
+backup with explicit `metadata.recurring` and `metadata.estimated` flags.
+Never copy an old host's estimate to its replacement.

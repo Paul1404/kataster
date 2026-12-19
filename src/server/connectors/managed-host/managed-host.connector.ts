@@ -1,5 +1,6 @@
 import { eq } from "drizzle-orm";
 import * as v from "valibot";
+import { backupEstimate } from "../../costs/backblaze";
 import { activeHosts, latestPlan, members } from "../../costs/contabo";
 import { periodOf } from "../../costs/margin";
 import { db } from "../../db";
@@ -34,7 +35,12 @@ export const managedHostConnector = defineConnector({
       const covered =
         ids.length > 0 &&
         (await activeHosts(db)).some((h) => h.name === target && ids.includes(h.id));
-      return summarizeHost(row.payload, ctx.now, covered);
+      const period = periodOf(ctx.now);
+      const estimate =
+        row.payload.backup && row.payload.backupMonthlyCents == null
+          ? await backupEstimate(db, target, period)
+          : null;
+      return summarizeHost(row.payload, ctx.now, covered, estimate?.period === period);
     }
     return {
       status: "unknown",

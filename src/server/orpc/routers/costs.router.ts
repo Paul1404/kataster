@@ -34,6 +34,7 @@ const Provider = v.picklist([
 // the display is German. A resource-scoped pool (a Railway project, a Hetzner
 // host, a DNS zone) shows its resource's name, never an opaque label.
 export function poolDisplayLabel(label: string, resourceName: string | null): string {
+  if (label.endsWith("(Speicherschätzung)")) return label;
   if (label === AWS_COST_LABEL) return "AWS-Konto (übrige Dienste)";
   return resourceName ?? label;
 }
