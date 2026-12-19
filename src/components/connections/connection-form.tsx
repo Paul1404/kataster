@@ -13,6 +13,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { isFinopsSource } from "@/lib/finops-sources";
 import { orpc, orpcClient } from "@/lib/orpc";
 
 export interface ConnectionRecord {
@@ -27,7 +28,11 @@ export function ConnectionForm({ connection }: { connection?: ConnectionRecord }
   const queryClient = useQueryClient();
   const { data: connectors } = useQuery(orpc.connectors.list.queryOptions());
 
-  const credentialed = (connectors ?? []).filter((c) => c.secretFields.length > 0);
+  const credentialed = (connectors ?? []).filter(
+    (c) =>
+      c.secretFields.length > 0 &&
+      (connection ? c.id === connection.connectorId : isFinopsSource(c.id)),
+  );
   const editing = Boolean(connection);
 
   const [connectorId, setConnectorId] = useState(connection?.connectorId ?? "");

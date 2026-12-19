@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { AlertTriangle, ArrowRight, CheckCircle2, History, Info, OctagonAlert } from "lucide-react";
+import { InventoryLinks } from "@/components/inventory-links";
 import { PageHeader } from "@/components/page-header";
 import { Card } from "@/components/ui/card";
 import { type ActionItem, type ActionSeverity, buildActionItems } from "@/lib/cockpit-actions";
@@ -42,9 +43,9 @@ function DashboardPage() {
     <div>
       <PageHeader
         title="Übersicht"
-        description="Was jetzt zu tun ist und wie der laufende Monat steht."
+        description="Monatskosten für Vertex und AWS, Kundenabrechnung und offene Zuordnungen."
       />
-      <div className="space-y-8 p-8">
+      <div className="space-y-8 p-4 sm:p-8">
         {isError && (
           <Card className="p-5 text-sm text-red-500">
             Übersicht konnte nicht geladen werden. Bitte erneut versuchen.
@@ -55,16 +56,16 @@ function DashboardPage() {
           <h2 className="mb-3 text-sm font-medium text-muted-foreground">
             {period ? formatPeriod(period) : "Laufender Monat"}
           </h2>
-          <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
+          <div className="grid grid-cols-2 gap-2 sm:gap-4 lg:grid-cols-4">
             <MoneyTile
               label="Kosten"
               value={data ? formatEuro(data.money.costCents) : null}
-              hint="Was die Anbieter kosten."
+              hint="Erfasste Anbieterkosten."
             />
             <MoneyTile
               label="Berechnet"
               value={data ? formatEuro(data.money.chargeCents) : null}
-              hint="Was Kunden in diesem Zeitraum zahlen."
+              hint="Beträge aus der Kundenabrechnung."
             />
             <MoneyTile
               label="Marge"
@@ -83,7 +84,7 @@ function DashboardPage() {
 
         <section>
           <h2 className="mb-3 text-sm font-medium text-muted-foreground">Handlungsbedarf</h2>
-          {isLoading ? (
+          {isError ? null : isLoading ? (
             <Card className="p-5 text-sm text-muted-foreground">Lade Übersicht…</Card>
           ) : actions.length === 0 ? (
             <Card className="flex items-center gap-3 p-5 text-sm">
@@ -102,9 +103,12 @@ function DashboardPage() {
         <section>
           <div className="mb-3 flex items-center justify-between">
             <h2 className="text-sm font-medium text-muted-foreground">Inventar</h2>
-            <Link to="/objects" className="text-xs text-muted-foreground hover:text-foreground">
-              Alle Objekte
+            <Link to="/sources" className="text-sm text-primary hover:underline">
+              Datenstand prüfen
             </Link>
+          </div>
+          <div className="mb-3">
+            <InventoryLinks />
           </div>
           {data && data.inventory.length > 0 ? (
             <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
@@ -115,7 +119,7 @@ function DashboardPage() {
                   search={{ type: row.type }}
                   className="rounded-xl border border-border bg-card p-4 transition-colors hover:border-primary/50"
                 >
-                  <div className="truncate text-xs text-muted-foreground" title={row.type}>
+                  <div className="wrap-anywhere text-xs text-muted-foreground" title={row.type}>
                     {resourceTypeLabel(row.type)}
                   </div>
                   <div className="mt-1 font-mono text-2xl font-semibold">
@@ -191,10 +195,10 @@ function MoneyTile({
   tone?: "default" | "negative" | "warn";
 }) {
   return (
-    <Card className="p-5">
+    <Card className="min-w-0 p-3 sm:p-5">
       <div className="text-sm text-muted-foreground">{label}</div>
       <div
-        className="mt-2 font-mono text-2xl font-semibold tabular-nums"
+        className="mt-2 wrap-anywhere font-mono text-base sm:text-2xl font-semibold tabular-nums"
         style={
           tone === "negative"
             ? { color: "var(--color-status-down)" }
@@ -221,8 +225,8 @@ function ActionRow({ item }: { item: ActionItem }) {
       <div className="flex min-w-0 items-start gap-3">
         <Icon className={cn("mt-0.5 size-4 shrink-0", className)} />
         <div className="min-w-0">
-          <div className="truncate text-sm font-medium">{item.title}</div>
-          <div className="truncate text-xs text-muted-foreground">{item.detail}</div>
+          <div className="text-sm font-medium">{item.title}</div>
+          <div className="text-xs text-muted-foreground">{item.detail}</div>
         </div>
       </div>
       <ArrowRight className="size-4 shrink-0 text-muted-foreground" />

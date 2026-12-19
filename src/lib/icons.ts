@@ -31,6 +31,8 @@ export function connectorIcon(name: string): LucideIcon {
 const CONNECTOR_ICON_BY_ID: Record<string, string> = {
   http: "Globe",
   aws: "Cloud",
+  contabo: "Server",
+  "managed-host": "Server",
   mailcow: "Mail",
   wordpress: "Newspaper",
   checkmk: "Activity",

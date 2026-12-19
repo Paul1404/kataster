@@ -3,7 +3,7 @@ import { createFileRoute, Link } from "@tanstack/react-router";
 import { PageHeader } from "@/components/page-header";
 import { Card } from "@/components/ui/card";
 import { isFinopsSource } from "@/lib/finops-sources";
-import { relativeTime } from "@/lib/format";
+import { formatDateTime, relativeTime } from "@/lib/format";
 import { orpc } from "@/lib/orpc";
 
 export const Route = createFileRoute("/_app/sources")({ component: SourcesPage });
@@ -14,19 +14,31 @@ function SourcesPage() {
     <div>
       <PageHeader
         title="Datenquellen"
-        description="Woher Inventar und Kosten stammen und wann sie zuletzt abgeglichen wurden."
+        description="Vertex meldet Hosts und Workloads. AWS liefert Inventar und Kosten."
       />
-      <div className="space-y-4 p-8">
+      <div className="space-y-4 p-4 sm:p-8">
         <Link to="/connections" className="text-sm text-primary hover:underline">
           Verbindungen verwalten
         </Link>
         {query.isError && <p>Die Datenquellen konnten nicht geladen werden.</p>}
         {sources.map((source) => (
-          <Card key={source.id} className="space-y-2 p-5">
+          <Card key={source.id} className="space-y-2 wrap-anywhere p-5">
             <div className="flex flex-wrap justify-between gap-2">
-              <h2 className="font-medium">{source.name}</h2>
+              <div>
+                <p className="text-xs text-primary">
+                  {source.connectorId === "managed-host"
+                    ? "Vertex auf Contabo"
+                    : source.connectorId === "aws"
+                      ? "AWS"
+                      : source.connectorId}
+                </p>
+                <h2 className="font-medium">{source.name}</h2>
+              </div>
               <span className="text-xs text-muted-foreground">
-                Letzter Abgleich: {relativeTime(source.lastCheckedAt)}
+                Letzte Prüfung:{" "}
+                {source.lastCheckedAt
+                  ? `${formatDateTime(source.lastCheckedAt)} (${relativeTime(source.lastCheckedAt)})`
+                  : "nie"}
               </span>
             </div>
             <p className="text-sm text-muted-foreground">
@@ -41,7 +53,7 @@ function SourcesPage() {
             {source.lastMessage && <p className="text-sm">{source.lastMessage}</p>}
           </Card>
         ))}
-        {!query.isLoading && sources.length === 0 && <p>Noch keine Datenquellen verbunden.</p>}
+        {query.isSuccess && sources.length === 0 && <p>Noch keine Datenquellen verbunden.</p>}
       </div>
     </div>
   );
