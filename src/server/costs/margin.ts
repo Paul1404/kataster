@@ -1,7 +1,14 @@
 // Pure cost allocation + margin rollup. No DB access -- the router feeds it rows.
 
-export function isPlatformPool(pool: { provider: string }) {
-  return pool.provider === "contabo" || pool.provider === "backblaze";
+export const AWS_COST_LABEL = "AWS account (auto)";
+export const AWS_DNS_LABEL_PREFIX = "Route 53";
+
+export function isPlatformPool(pool: { provider: string; label?: string }) {
+  return (
+    pool.provider === "contabo" ||
+    pool.provider === "backblaze" ||
+    (pool.provider === "aws" && pool.label === AWS_COST_LABEL)
+  );
 }
 
 // Ignore obsolete automatic shares until the worker refreshes this month.
@@ -9,7 +16,7 @@ export function isPlatformPool(pool: { provider: string }) {
 export function effectiveAllocations<T extends { auto: boolean; providerCostId: string | null }>(
   period: string,
   rows: T[],
-  pools: { id: string; provider: string }[],
+  pools: { id: string; provider: string; label?: string }[],
 ) {
   if (period !== periodOf(new Date())) return rows;
   const platform = new Set(pools.filter(isPlatformPool).map((p) => p.id));
