@@ -1,31 +1,21 @@
 import { ORPCError } from "@orpc/server";
-import { desc, eq, getTableColumns, sql } from "drizzle-orm";
+import { and, desc, eq, getTableColumns, sql } from "drizzle-orm";
 import * as v from "valibot";
 import { loadConnectionSecret } from "../../connections/service";
 import { getConnector } from "../../connectors/registry";
+import { enabledSource, supportedSource } from "../../connectors/source-filter";
 import type { AnyConnector, DiscoveredAsset } from "../../connectors/types";
 import { db } from "../../db";
 import { assets } from "../../db/schema/assets";
+import { connections } from "../../db/schema/connections";
 import { checksQueue } from "../../queue/checks.queue";
-import {
-  scheduleAsset,
-  scheduleMailPoll,
-  unscheduleAsset,
-  unscheduleMailPoll,
-} from "../../queue/schedule";
+import { scheduleAsset, unscheduleAsset } from "../../queue/schedule";
 import { authed } from "../base";
-
-// Mailcow assets also get a fast rspamd-history poll alongside their health check.
-async function syncMailPoll(connectorId: string, assetId: string, enabled: boolean): Promise<void> {
-  if (connectorId !== "mailcow") return;
-  if (enabled) await scheduleMailPoll(assetId);
-  else await unscheduleMailPoll(assetId);
-}
 
 function connectorOrThrow(id: string): AnyConnector {
   const connector = getConnector(id);
   if (!connector) {
-    throw new ORPCError("NOT_FOUND", { message: `Unknown connector: ${id}` });
+    throw new ORPCError("NOT_FOUND", { message: "Unbekannte Datenquelle" });
   }
   return connector;
 }
@@ -34,10 +24,24 @@ function parseConfig(connector: AnyConnector, config: unknown): Record<string, u
   const result = v.safeParse(connector.configSchema, config ?? {});
   if (!result.success) {
     throw new ORPCError("VALIDATION_FAILED", {
-      message: `Invalid config: ${result.issues.map((i) => i.message).join(", ")}`,
+      message: `Ungültige Konfiguration: ${result.issues.map((i) => i.message).join(", ")}`,
     });
   }
   return result.output as Record<string, unknown>;
+}
+
+async function checkConnection(connector: AnyConnector, id: string | null | undefined) {
+  if (!id && !connector.secretSchema) return;
+  if (id && connector.secretSchema) {
+    const [row] = await db
+      .select({ id: connections.id })
+      .from(connections)
+      .where(and(eq(connections.id, id), eq(connections.connectorId, connector.id)));
+    if (row) return;
+  }
+  throw new ORPCError("VALIDATION_FAILED", {
+    message: "Die Verbindung passt nicht zur Datenquelle.",
+  });
 }
 
 const CreateInput = v.object({
@@ -49,7 +53,7 @@ const CreateInput = v.object({
   connectionId: v.optional(v.nullable(v.string())),
   groupId: v.optional(v.nullable(v.string())),
   customerId: v.optional(v.nullable(v.string())),
-  intervalSeconds: v.optional(v.pipe(v.number(), v.integer(), v.minValue(5))),
+  intervalSeconds: v.optional(v.pipe(v.number(), v.integer(), v.minValue(900))),
   enabled: v.optional(v.boolean()),
 });
 
@@ -62,7 +66,7 @@ const UpdateInput = v.object({
   connectionId: v.optional(v.nullable(v.string())),
   groupId: v.optional(v.nullable(v.string())),
   customerId: v.optional(v.nullable(v.string())),
-  intervalSeconds: v.optional(v.pipe(v.number(), v.integer(), v.minValue(5))),
+  intervalSeconds: v.optional(v.pipe(v.number(), v.integer(), v.minValue(900))),
   enabled: v.optional(v.boolean()),
 });
 
@@ -82,11 +86,15 @@ export const assetsRouter = {
         )`,
       })
       .from(assets)
+      .where(supportedSource)
       .orderBy(desc(assets.createdAt));
   }),
 
   get: authed.input(v.object({ id: v.string() })).handler(async ({ input }) => {
-    const [row] = await db.select().from(assets).where(eq(assets.id, input.id));
+    const [row] = await db
+      .select()
+      .from(assets)
+      .where(and(supportedSource, eq(assets.id, input.id)));
     if (!row) throw new ORPCError("NOT_FOUND", { message: "Prüfung nicht gefunden" });
     return row;
   }),
@@ -94,6 +102,7 @@ export const assetsRouter = {
   create: authed.input(CreateInput).handler(async ({ input }) => {
     const connector = connectorOrThrow(input.connectorId);
     const config = parseConfig(connector, input.config);
+    await checkConnection(connector, input.connectionId);
 
     const [row] = await db
       .insert(assets)
@@ -114,19 +123,25 @@ export const assetsRouter = {
     if (row!.enabled) {
       await scheduleAsset(row!.id, row!.intervalSeconds);
     }
-    await syncMailPoll(row!.connectorId, row!.id, row!.enabled);
+
     return row!;
   }),
 
   update: authed.input(UpdateInput).handler(async ({ input }) => {
-    const [existing] = await db.select().from(assets).where(eq(assets.id, input.id));
+    const [existing] = await db
+      .select()
+      .from(assets)
+      .where(and(supportedSource, eq(assets.id, input.id)));
     if (!existing) throw new ORPCError("NOT_FOUND", { message: "Prüfung nicht gefunden" });
 
     const patch: Partial<typeof assets.$inferInsert> = {};
     if (input.name !== undefined) patch.name = input.name;
     if (input.target !== undefined) patch.target = input.target;
     if (input.tags !== undefined) patch.tags = input.tags;
-    if (input.connectionId !== undefined) patch.connectionId = input.connectionId;
+    if (input.connectionId !== undefined) {
+      await checkConnection(connectorOrThrow(existing.connectorId), input.connectionId);
+      patch.connectionId = input.connectionId;
+    }
     if (input.groupId !== undefined) patch.groupId = input.groupId;
     if (input.intervalSeconds !== undefined) patch.intervalSeconds = input.intervalSeconds;
     if (input.enabled !== undefined) patch.enabled = input.enabled;
@@ -135,14 +150,18 @@ export const assetsRouter = {
       patch.config = parseConfig(connectorOrThrow(existing.connectorId), input.config);
     }
 
-    const [row] = await db.update(assets).set(patch).where(eq(assets.id, input.id)).returning();
+    const [row] = await db
+      .update(assets)
+      .set(patch)
+      .where(and(supportedSource, eq(assets.id, input.id)))
+      .returning();
 
     if (row!.enabled) {
       await scheduleAsset(row!.id, row!.intervalSeconds);
     } else {
       await unscheduleAsset(row!.id);
     }
-    await syncMailPoll(row!.connectorId, row!.id, row!.enabled);
+
     return row!;
   }),
 
@@ -152,19 +171,24 @@ export const assetsRouter = {
       const [row] = await db
         .update(assets)
         .set({ enabled: input.enabled })
-        .where(eq(assets.id, input.id))
+        .where(and(supportedSource, eq(assets.id, input.id)))
         .returning();
       if (!row) throw new ORPCError("NOT_FOUND", { message: "Prüfung nicht gefunden" });
       if (input.enabled) await scheduleAsset(row.id, row.intervalSeconds);
       else await unscheduleAsset(row.id);
-      await syncMailPoll(row.connectorId, row.id, input.enabled);
+
       return row;
     }),
 
   remove: authed.input(v.object({ id: v.string() })).handler(async ({ input }) => {
-    await unscheduleAsset(input.id);
-    await unscheduleMailPoll(input.id);
-    await db.delete(assets).where(eq(assets.id, input.id));
+    // Deleting an asset cascades to its check history and typed inventory.
+    const [row] = await db
+      .update(assets)
+      .set({ enabled: false })
+      .where(and(supportedSource, eq(assets.id, input.id)))
+      .returning({ id: assets.id });
+    if (!row) throw new ORPCError("NOT_FOUND", { message: "Datenquelle nicht gefunden" });
+    await unscheduleAsset(row.id);
     return { ok: true };
   }),
 
@@ -174,8 +198,8 @@ export const assetsRouter = {
     const [row] = await db
       .select({ id: assets.id, connectorId: assets.connectorId })
       .from(assets)
-      .where(eq(assets.id, input.id));
-    if (!row) throw new ORPCError("NOT_FOUND", { message: "Prüfung nicht gefunden" });
+      .where(and(enabledSource, eq(assets.id, input.id)));
+    if (!row) throw new ORPCError("NOT_FOUND", { message: "Datenquelle nicht aktiv" });
     await checksQueue.add(
       "check",
       { assetId: row.id },
@@ -196,7 +220,7 @@ export const assetsRouter = {
       const [row] = await db
         .update(assets)
         .set({ mutedUntil })
-        .where(eq(assets.id, input.id))
+        .where(and(supportedSource, eq(assets.id, input.id)))
         .returning();
       if (!row) throw new ORPCError("NOT_FOUND", { message: "Prüfung nicht gefunden" });
       return row;
@@ -209,10 +233,10 @@ export const assetsRouter = {
       const connector = connectorOrThrow(input.connectorId);
       if (!connector.discover || !connector.capabilities.inventory) {
         throw new ORPCError("VALIDATION_FAILED", {
-          message: `Connector "${input.connectorId}" does not support discovery`,
+          message: "Diese Datenquelle unterstützt keine automatische Erkennung",
         });
       }
-      const secrets = await loadConnectionSecret(input.connectionId);
+      const secrets = await loadConnectionSecret(input.connectionId, input.connectorId);
       const config = parseConfig(connector, {});
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), 30_000);

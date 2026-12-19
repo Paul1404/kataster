@@ -92,6 +92,23 @@ const HEALTHY_ZONE = {
 };
 
 describe("awsConnector", () => {
+  it("keeps TTL advisories separate from incomplete inventory reads", async () => {
+    const dns = cfg({ pullWeb: false, pullRegistry: false, pullSes: false, pullCerts: false });
+    const zone = HEALTHY_ZONE.ListResourceRecordSets();
+    zone.ResourceRecordSets[2]!.TTL = 30;
+    setMocks({ ...HEALTHY_ZONE, ListResourceRecordSets: () => zone });
+    const complete = await awsConnector.check("*", dns, secrets, ctx);
+    expect(complete.status).toBe("up");
+    expect(complete.raw.findings).toContainEqual(expect.objectContaining({ code: "ttl_too_low" }));
+    setMocks({ ListHostedZones: HEALTHY_ZONE.ListHostedZones });
+    const partial = await awsConnector.check("*", dns, secrets, ctx);
+    expect(partial.status).toBe("degraded");
+    expect(partial.message).toContain("Unvollständige DNS-Abfragen");
+    expect(partial.raw.findings).toContainEqual(
+      expect.objectContaining({ code: "record_scan_failed" }),
+    );
+  });
+
   it("is healthy when every service returns clean data", async () => {
     setMocks({
       ...HEALTHY_ZONE,
@@ -145,7 +162,7 @@ describe("awsConnector", () => {
       secrets,
       ctx,
     );
-    expect(r.status).toBe("degraded");
+    expect(r.status).toBe("up");
     const codes = (r.raw as any).findings.map((f: any) => f.code);
     expect(codes).toContain("registry_expiring");
     expect(codes).toContain("registry_autorenew_off");
@@ -197,7 +214,7 @@ describe("awsConnector", () => {
     );
     const raw = r.raw as any;
     expect(raw.certs.list[0].commonName).toBe("soon.com");
-    expect(r.status).toBe("degraded");
+    expect(r.status).toBe("up");
     expect(raw.findings.map((f: any) => f.code)).toContain("cert_expiring");
   });
 

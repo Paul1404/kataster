@@ -1,6 +1,7 @@
 import { ORPCError } from "@orpc/server";
 import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
 import * as v from "valibot";
+import { enabledSource } from "../../connectors/source-filter";
 import { resourceCostMap } from "../../costs/billing";
 import { periodOf } from "../../costs/margin";
 import { db } from "../../db";
@@ -146,7 +147,7 @@ export const resourcesRouter = {
       db
         .select({ resourceId: assets.resourceId, lastStatus: assets.lastStatus })
         .from(assets)
-        .where(inArray(assets.resourceId, ids)),
+        .where(and(enabledSource, inArray(assets.resourceId, ids))),
     ]);
 
     const ssmByHost = new Map<string, Record<string, unknown>>();
@@ -232,7 +233,7 @@ export const resourcesRouter = {
           enabled: assets.enabled,
         })
         .from(assets)
-        .where(eq(assets.resourceId, input.id))
+        .where(and(enabledSource, eq(assets.resourceId, input.id)))
         .limit(1),
       db
         .select({

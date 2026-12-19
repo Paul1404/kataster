@@ -11,8 +11,8 @@ import {
   or,
   sql,
 } from "drizzle-orm";
-import { FINOPS_SOURCE_IDS } from "../../../lib/finops-sources";
 import { loadMarginReport, loadReadiness } from "../../billing/service";
+import { enabledSource } from "../../connectors/source-filter";
 import type { CheckStatus } from "../../connectors/types";
 import { periodOf } from "../../costs/margin";
 import { db } from "../../db";
@@ -47,6 +47,7 @@ export const dashboardRouter = {
         count: sql<number>`count(*)::int`,
       })
       .from(assets)
+      .where(enabledSource)
       .groupBy(assets.lastStatus);
 
     const totals: Record<CheckStatus, number> & { total: number } = {
@@ -70,7 +71,7 @@ export const dashboardRouter = {
         >`(select message from ${checkResults} where ${checkResults.assetId} = ${assets}."id" order by ${checkResults.checkedAt} desc limit 1)`,
       })
       .from(assets)
-      .where(and(eq(assets.enabled, true), inArray(assets.lastStatus, ["down", "degraded"])))
+      .where(and(enabledSource, inArray(assets.lastStatus, ["down", "degraded"])))
       .orderBy(desc(assets.lastCheckedAt))
       .limit(10);
 
@@ -78,9 +79,7 @@ export const dashboardRouter = {
     const mailcowAssets = await db
       .select({ id: assets.id, name: assets.name, status: assets.lastStatus })
       .from(assets)
-      .where(
-        and(inArray(assets.connectorId, ["mailcow", "managed-host"]), eq(assets.enabled, true)),
-      );
+      .where(and(eq(assets.connectorId, "managed-host"), eq(assets.enabled, true)));
 
     const mailcow = await Promise.all(
       mailcowAssets.map(async (asset) => {
@@ -194,7 +193,7 @@ export const dashboardRouter = {
       .from(assets)
       .where(
         and(
-          eq(assets.enabled, true),
+          enabledSource,
           or(
             isNull(assets.lastCheckedAt),
             sql`${assets.lastCheckedAt} < now() - make_interval(secs => greatest(${assets.intervalSeconds} * 2, 120))`,
@@ -223,7 +222,7 @@ export const dashboardRouter = {
         customerId: assets.customerId,
       })
       .from(assets)
-      .where(isNotNull(assets.customerId))
+      .where(and(enabledSource, isNotNull(assets.customerId)))
       .orderBy(assets.name);
 
     const byLocation = new Map<string, typeof placedAssets>();
@@ -400,7 +399,7 @@ export const dashboardRouter = {
         lastStatus: assets.lastStatus,
       })
       .from(assets)
-      .where(sql`${assets.customerId} is null`)
+      .where(and(enabledSource, isNull(assets.customerId)))
       .orderBy(assets.name);
 
     return { nodes, edges: [...explicitEdges, ...derivedEdges], unplacedAssets };
@@ -417,7 +416,7 @@ export const dashboardRouter = {
       db
         .select({ status: assets.lastStatus, checkedAt: assets.lastCheckedAt })
         .from(assets)
-        .where(and(eq(assets.enabled, true), inArray(assets.connectorId, [...FINOPS_SOURCE_IDS]))),
+        .where(enabledSource),
       db
         .select({ type: resources.type, count: sql<number>`count(*)::int` })
         .from(resources)

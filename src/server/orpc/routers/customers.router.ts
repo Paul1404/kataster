@@ -1,6 +1,7 @@
 import { ORPCError } from "@orpc/server";
 import { and, asc, eq, getTableColumns, inArray, sql } from "drizzle-orm";
 import * as v from "valibot";
+import { enabledSource, supportedSource } from "../../connectors/source-filter";
 import { resolveCharges } from "../../costs/billing";
 import { periodOf, resolveAllocationsCents } from "../../costs/margin";
 import { db } from "../../db";
@@ -133,7 +134,7 @@ export const customersRouter = {
             lastCheckedAt: assets.lastCheckedAt,
           })
           .from(assets)
-          .where(eq(assets.customerId, input.id))
+          .where(and(enabledSource, eq(assets.customerId, input.id)))
           .orderBy(asc(assets.name)),
         db
           .select()
@@ -311,7 +312,7 @@ export const customersRouter = {
       await db
         .update(assets)
         .set({ customerId: input.customerId })
-        .where(inArray(assets.id, input.assetIds));
+        .where(and(supportedSource, inArray(assets.id, input.assetIds)));
       return { ok: true, count: input.assetIds.length };
     }),
 };

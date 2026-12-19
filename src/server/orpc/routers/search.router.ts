@@ -1,5 +1,6 @@
 import { and, eq, ilike, or } from "drizzle-orm";
 import * as v from "valibot";
+import { enabledSource } from "../../connectors/source-filter";
 import { db } from "../../db";
 import { assets } from "../../db/schema/assets";
 import { customers } from "../../db/schema/customers";
@@ -71,7 +72,7 @@ export const searchRouter = {
           })
           .from(assets)
           .leftJoin(customers, eq(assets.customerId, customers.id))
-          .where(or(ilike(assets.name, like), ilike(assets.target, like)))
+          .where(and(enabledSource, or(ilike(assets.name, like), ilike(assets.target, like))))
           .limit(CANDIDATE_LIMIT),
       ]);
 
