@@ -2,7 +2,7 @@ import { and, eq, inArray, sql } from "drizzle-orm";
 import { db } from "../db";
 import { costAllocations, providerCosts } from "../db/schema/costs";
 import { resources } from "../db/schema/resources";
-import { carryPlan } from "./contabo";
+import { CLUSTER_LABEL, carryPlan } from "./contabo";
 
 // Leaf resource types that draw cost. Aggregate/parent resources are excluded so
 // the pool is not double-counted: a `host`/`vps` IS the thing the Hetzner pool
@@ -22,6 +22,7 @@ export interface AutoPool {
   provider: string;
   /** When set, a host-scoped pool: split only across this host's children. */
   resourceId: string | null;
+  label?: string;
 }
 export interface DesiredAlloc {
   resourceId: string;
@@ -34,6 +35,12 @@ export interface DesiredAlloc {
 // it never falls to zero.
 function allocate(rs: AutoResource[], pool: AutoPool, out: DesiredAlloc[]): void {
   if (rs.length === 0) return;
+  // Managed workloads and mailboxes have no comparable usage measurement.
+  if (pool.provider === "contabo" && pool.label === CLUSTER_LABEL) {
+    for (const r of rs)
+      out.push({ resourceId: r.id, providerCostId: pool.id, weight: 1 / rs.length });
+    return;
+  }
   const present = rs.filter((r) => r.weight > 0);
   const avg = present.length > 0 ? present.reduce((s, r) => s + r.weight, 0) / present.length : 1;
   const eff = rs.map((r) => (r.weight > 0 ? r.weight : avg));
@@ -160,6 +167,7 @@ export async function refreshAllocationsInTx(db: Tx, period: string): Promise<vo
   const pools = await db
     .select({
       id: providerCosts.id,
+      label: providerCosts.label,
       provider: providerCosts.provider,
       resourceId: providerCosts.resourceId,
     })
@@ -218,7 +226,12 @@ export async function refreshAllocationsInTx(db: Tx, period: string): Promise<vo
     // children (the project's services) via its default rule. Without this guard
     // a project pool would fall to the "serves nobody -> self" branch and land on
     // the project resource, which has no owner, instead of on its services.
-    if (byId.get(hostId)?.type !== "host") continue;
+    const cluster = pool.provider === "contabo" && pool.label === CLUSTER_LABEL;
+    if (cluster && !resourceRows.some((r) => r.id === hostId)) {
+      hostServed.set(hostId, []);
+      continue;
+    }
+    if (!cluster && byId.get(hostId)?.type !== "host") continue;
     const containers = autoResources.filter(
       (r) => r.parentResourceId === hostId && r.type === "container",
     );
@@ -227,7 +240,8 @@ export async function refreshAllocationsInTx(db: Tx, period: string): Promise<vo
     // attribution merely because this host also has containers.
     if (containers.length > 0 || hostMailboxes.length > 0)
       hostServed.set(hostId, [...containers, ...hostMailboxes]);
-    else if (mailHostIds.has(hostId) && mailboxes.length > 0) hostServed.set(hostId, mailboxes);
+    else if (!cluster && mailHostIds.has(hostId) && mailboxes.length > 0)
+      hostServed.set(hostId, mailboxes);
     else {
       const self = byId.get(hostId);
       hostServed.set(hostId, self ? [self] : []);

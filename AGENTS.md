@@ -258,3 +258,12 @@ event polling, incident lists or alarm delivery. `/sources` reports only invento
 and financial synchronization. Legacy monitoring URLs redirect to FinOps pages.
 The worker schedules only `FINOPS_SOURCE_IDS`; historical monitoring data stays
 readable in storage but is not collected or shown as product functionality.
+
+## Recurring cluster costs
+
+The authenticated `costs.contabo` API stores one gross EUR plan per UTC month
+in the fixed cluster pool's metadata. A host report cannot add another charge
+for a covered node or the logical host. Carry the latest plan forward under the
+period lock. Inventory retirement does not cancel a contract. Split the remaining
+pool equally across active containers and mailboxes after manual shares because
+host reports lack comparable usage data. Unowned shares stay in overhead.
