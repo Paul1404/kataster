@@ -4,6 +4,7 @@
 // server and the worker so every surface reports the same numbers.
 
 import { and, asc, eq, isNull, sql } from "drizzle-orm";
+import { isCustomerResource } from "../../lib/customer-scope";
 import {
   type BillingReadiness,
   buildStatements,
@@ -24,11 +25,12 @@ import {
 } from "../db/schema/costs";
 import { customers } from "../db/schema/customers";
 import { resources } from "../db/schema/resources";
-import { assignOwnerWithHistory } from "../resources/history";
+import { activeCustomerResource } from "../resources/customer-scope";
+import { assignOwnerReturningIds } from "../resources/history";
 
 // Resource types whose external id is a domain name a customer can own. They
 // anchor domain-based owner suggestions for everything living under them.
-const DOMAIN_TYPES = ["domain", "registered_domain", "dns_zone", "mail_domain", "ses_identity"];
+const DOMAIN_TYPES = ["domain", "registered_domain", "mail_domain"];
 
 // Provider (who we pay) and internal (that's us) are not billable tenants: their
 // cost is overhead, not a losing customer.
@@ -169,7 +171,7 @@ export async function loadReadiness(period = periodOf(new Date())): Promise<Bill
     computeSuggestions(resourceRows, customerRows).map((s) => [s.resourceId, s]),
   );
   const unassigned: UnassignedResource[] = resourceRows
-    .filter((r) => r.ownerCustomerId == null)
+    .filter((r) => isCustomerResource(r.type) && r.ownerCustomerId == null)
     .map((r) => {
       const s = suggestions.get(r.id) ?? null;
       return {
@@ -224,13 +226,13 @@ function computeSuggestions(
   const domainOwner = new Map<string, string>();
   const ownerById = new Map<string, { customerId: string; type: string }>();
   for (const r of resourceRows) {
-    if (!r.ownerCustomerId) continue;
+    if (!isCustomerResource(r.type) || !r.ownerCustomerId) continue;
     ownerById.set(r.id, { customerId: r.ownerCustomerId, type: r.type });
     if (DOMAIN_TYPES.includes(r.type))
       domainOwner.set(r.externalId.toLowerCase(), r.ownerCustomerId);
   }
   return suggestOwners({
-    resources: resourceRows.filter((r) => r.ownerCustomerId == null),
+    resources: resourceRows.filter((r) => isCustomerResource(r.type) && r.ownerCustomerId == null),
     domainOwner,
     ownerById,
     customers: customerRows,
@@ -245,8 +247,7 @@ export interface AppliedSuggestion extends OwnerSuggestion {
 /**
  * Assign suggested owners. With `resourceIds` only those resources are touched
  * (operator picked them); without, every suggestion at or above `minConfidence`
- * is applied (the worker's autonomous pass uses "high" only). Railway services
- * follow their project, matching resources.assignOwner.
+ * is applied (the worker's autonomous pass uses "high" only).
  */
 export async function applyOwnerSuggestions(options: {
   resourceIds?: string[];
@@ -255,7 +256,7 @@ export async function applyOwnerSuggestions(options: {
   actor: string;
 }): Promise<AppliedSuggestion[]> {
   const [customerRows, resourceRows] = await Promise.all([
-    db.select({ id: customers.id, name: customers.name }).from(customers),
+    db.select({ id: customers.id, name: customers.name, kind: customers.kind }).from(customers),
     db
       .select({
         id: resources.id,
@@ -268,7 +269,7 @@ export async function applyOwnerSuggestions(options: {
         metadata: resources.metadata,
       })
       .from(resources)
-      .where(eq(resources.status, "active")),
+      .where(activeCustomerResource),
   ]);
   const wanted = options.resourceIds ? new Set(options.resourceIds) : null;
   const min = options.minConfidence ?? "high";
@@ -286,22 +287,26 @@ export async function applyOwnerSuggestions(options: {
     if (list) list.push(s.resourceId);
     else byCustomer.set(s.customerId, [s.resourceId]);
   }
+  const applied = new Set<string>();
   for (const [customerId, resourceIds] of byCustomer) {
-    await assignOwnerWithHistory({
+    const changed = await assignOwnerReturningIds({
       resourceIds,
       customerId,
       actor: options.actor,
       onlyUnowned: true,
     });
+    for (const id of changed) applied.add(id);
   }
 
   const resourceName = new Map(resourceRows.map((r) => [r.id, r.name]));
   const customerName = new Map(customerRows.map((c) => [c.id, c.name]));
-  return picked.map((s) => ({
-    ...s,
-    resourceName: resourceName.get(s.resourceId) ?? s.resourceId,
-    customerName: customerName.get(s.customerId) ?? s.customerId,
-  }));
+  return picked
+    .filter((s) => applied.has(s.resourceId))
+    .map((s) => ({
+      ...s,
+      resourceName: resourceName.get(s.resourceId) ?? s.resourceId,
+      customerName: customerName.get(s.customerId) ?? s.customerId,
+    }));
 }
 
 /** Count of unowned resources, for the dashboard badge. Cheap. */
@@ -309,6 +314,6 @@ export async function countUnassigned(): Promise<number> {
   const [row] = await db
     .select({ n: sql<number>`count(*)::int` })
     .from(resources)
-    .where(and(isNull(resources.ownerCustomerId), eq(resources.status, "active")));
+    .where(and(isNull(resources.ownerCustomerId), activeCustomerResource));
   return row?.n ?? 0;
 }

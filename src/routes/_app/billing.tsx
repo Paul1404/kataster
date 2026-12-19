@@ -205,7 +205,7 @@ function ReadinessBanner({ readiness }: { readiness: Readiness }) {
             Abrechnung für {formatPeriod(readiness.period)} bereit.
           </span>{" "}
           <span className="text-muted-foreground">
-            Alle kostenrelevanten Ressourcen sind zugeordnet und jeder Kunde mit Kosten hat
+            Alle kostenpflichtigen Kundenobjekte sind zugeordnet und jeder Kunde mit Kosten hat
             Vertragspositionen.
           </span>
         </div>
@@ -297,21 +297,18 @@ function UnassignedSection({
   const assignSelected = (customerId: string | null) =>
     run("zugeordnet", async () => {
       const resourceIds = [...sel.selected];
-      await orpcClient.resources.assignOwners({ resourceIds, customerId });
-      return resourceIds.length;
+      const { updated } = await orpcClient.resources.assignOwners({ resourceIds, customerId });
+      return updated;
     });
 
   return (
     <section className="space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
-          <h2 className="text-sm font-medium">
-            Nicht zugeordnete Ressourcen ({unassigned.length})
-          </h2>
+          <h2 className="text-sm font-medium">Offene Kundenzuordnungen ({unassigned.length})</h2>
           <p className="text-xs text-muted-foreground">
-            Kosten dieser Ressourcen landen im Eigenaufwand statt beim Kunden. Sichere Vorschläge
-            (Domain oder übergeordnete Ressource bereits zugeordnet) übernimmt der Worker
-            automatisch. Alles andere wählst du hier aus und ordnest es in einem Schritt zu.
+            Hier ordnest du Domains, Postfächer und SES-Mandanten zu. Bis dahin zählen ihre Kosten
+            zum Eigenaufwand. Für Server, Container und Backups ist keine Zuordnung nötig.
           </p>
         </div>
         {suggestedCount > 0 && (
@@ -365,7 +362,7 @@ function UnassignedSection({
         ) : unassigned.length === 0 ? (
           <div className="flex items-center justify-center gap-2 p-6 text-xs text-muted-foreground">
             <Check className="size-4 text-emerald-500" />
-            Jede Ressource hat einen Eigentümer.
+            Alle Domains, Postfächer und SES-Mandanten sind zugeordnet.
           </div>
         ) : shown.length === 0 ? (
           <div className="p-6 text-center text-xs text-muted-foreground">
