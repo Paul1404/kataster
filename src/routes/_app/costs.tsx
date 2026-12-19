@@ -391,7 +391,7 @@ function DnsGroup({ pools }: { pools: Pool[] }) {
           className={`size-4 shrink-0 text-muted-foreground transition-transform ${open ? "rotate-90" : ""}`}
         />
         <span className="min-w-0 flex-1 truncate">
-          Route 53, {pools.length} {pools.length === 1 ? "Zone" : "Zonen"}
+          DNS und Registrar, {pools.length} {pools.length === 1 ? "Domain" : "Domains"}
         </span>
         <span
           className={`hidden shrink-0 text-xs sm:inline ${unassigned > 0 ? "text-status-degraded" : "text-muted-foreground"}`}
@@ -436,7 +436,7 @@ function Allocations({
   );
   const owners = [...new Set(resources.map((r) => r.ownerName).filter(Boolean))].sort() as string[];
   const groupPools = pools.map((p) =>
-    p.group === "dns" ? { ...p, displayLabel: `Route 53, ${p.displayLabel}` } : p,
+    p.group === "dns" ? { ...p, displayLabel: `AWS-Domain, ${p.displayLabel}` } : p,
   );
   const gaps = poolGaps(pools, allocations);
   const groups = groupAllocations({ resources: shown, allocations, pools: groupPools });
@@ -454,8 +454,8 @@ function Allocations({
       <p className="text-xs text-muted-foreground">
         Contabo und Backblaze B2 zählen zum Eigenaufwand. Mit „Poolanteil“ ordnest du einem Dienst
         eines Kunden einen Prozentsatz für diesen Monat zu. Der Rest bleibt Eigenaufwand. Pro Dienst
-        ist ein Pool möglich. Route 53 bleibt direkt der Domain zugeordnet. Die Zuordnung ändert
-        keine Kundenpreise oder Rechnungen.
+        ist ein Pool möglich. DNS und Registrar bleiben direkt der Domain zugeordnet. Die Zuordnung
+        ändert keine Kundenpreise oder Rechnungen.
       </p>
       {gaps.map(({ id, displayLabel, gap }) => (
         <p
@@ -644,7 +644,7 @@ function AllocationRow({
         {resource.ownerName ?? "ohne Kunde"}
       </span>
       {direct && alloc?.auto ? (
-        <span className="text-xs">Route 53</span>
+        <span className="text-xs">AWS-Domain</span>
       ) : (
         <>
           <Select value={draftMode} onValueChange={(v) => setMode(v as RowMode)} disabled={busy}>

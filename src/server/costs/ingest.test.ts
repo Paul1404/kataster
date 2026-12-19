@@ -37,12 +37,12 @@ describe("isAwsCostRefreshDue", () => {
   });
 });
 
-it("splits only public DNS costs in stable domain order", () => {
+it("reserves private DNS shares and splits public costs in stable domain order", () => {
   const zones = [{ name: "z.test" }, { name: "A.test." }, { name: "private.test", private: true }];
   for (const list of [zones, [...zones].reverse()]) {
     expect(splitDnsCost({ zones: list, route53Cents: 101 })).toEqual([
-      { zone: "a.test", cents: 51 },
-      { zone: "z.test", cents: 50 },
+      { zone: "a.test", cents: 34 },
+      { zone: "z.test", cents: 33 },
     ]);
   }
   expect(splitDnsCost({ zones: [], route53Cents: 101 })).toEqual([]);
@@ -134,6 +134,20 @@ it.skipIf(!process.env.KATASTER_AWS_TEST_SOCKET)(
       await ingestAwsCost({ cost: { metering: { ...metering, domains: null } }, zones });
       await ingestAwsCost({ cost: { metering } });
       expect((await read()).map((p) => p.amountCents)).toEqual(pools.map((p) => p.amountCents));
+      const changed = {
+        ...metering,
+        domains: null,
+        usage: [
+          ...metering.usage,
+          { service: "Amazon Registrar", usageType: "Route53-Domains", usd: "7" },
+        ],
+      };
+      await ingestAwsCost({ cost: { metering: changed } });
+      const fresh = (await loadMarginReport()).awsReport!;
+      expect(fresh.actualCents).toBe(report.actualCents + 644);
+      expect(fresh.domains).toEqual(report.domains);
+      expect(fresh.warnings.join(" ")).toContain("Zonenbestand");
+      await write();
       await db.insert(providerCosts).values({
         provider: "aws",
         period,

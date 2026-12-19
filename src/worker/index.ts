@@ -12,7 +12,7 @@ import { loadConnectionSecret } from "../server/connections/service";
 import { requireConnector } from "../server/connectors/registry";
 import type { CheckResult } from "../server/connectors/types";
 import { refreshAutoAllocations } from "../server/costs/auto-allocate";
-import { ingestAwsCost, shouldRefreshAwsCost } from "../server/costs/ingest";
+import { ingestAwsCost, needsAwsClose, shouldRefreshAwsCost } from "../server/costs/ingest";
 import { periodOf } from "../server/costs/margin";
 import { assertEncryptionKey } from "../server/crypto/secrets";
 import { db } from "../server/db";
@@ -66,7 +66,11 @@ async function runCheck(assetId: string): Promise<void> {
       // Fail closed: a database read problem must never turn into paid API spam.
       console.error("[worker] AWS cost refresh gate failed", (error as Error)?.message);
     }
-    config = { ...config, pullCost };
+    config = {
+      ...config,
+      pullCost,
+      reconcilePreviousCost: pullCost && (await needsAwsClose(checkNow)),
+    };
   }
 
   const controller = new AbortController();
@@ -106,6 +110,11 @@ async function runCheck(assetId: string): Promise<void> {
     } catch (error) {
       console.error("[worker] aws sync failed", asset.id, (error as Error)?.message);
       result = recordProjectionFailure(result, "aws.inventory-and-cost", error, checkNow);
+    }
+    const cost = result.raw.cost as Record<string, unknown> | undefined;
+    if (cost) {
+      delete cost.metering;
+      delete cost.previousMetering;
     }
     for (const key of ["zones", "registry", "web", "ses", "tenants", "certs"]) {
       const block = result.raw[key] as { list?: unknown } | undefined;

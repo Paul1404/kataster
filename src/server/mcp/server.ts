@@ -249,7 +249,7 @@ const TOOLS: Tool[] = [
   {
     name: "margin_summary",
     description:
-      "Per-customer cost vs charge vs margin for a period (YYYY-MM, default current month), plus totals and unallocated overhead. Charges use the recurring price (carried forward from the latest earlier period when the month has none).",
+      "Operating costs, contract charges, margin and overhead for a month (YYYY-MM, default current month). awsReport separates actual AWS expenditure, normalized operating costs and the cash forecast when available.",
     inputSchema: obj({ period: str("YYYY-MM; defaults to the current month") }),
     async run(args) {
       return loadMarginReport(typeof args.period === "string" ? args.period : periodOf(new Date()));

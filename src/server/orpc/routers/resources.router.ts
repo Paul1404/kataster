@@ -85,6 +85,7 @@ export const resourcesRouter = {
         .select({
           id: providerCosts.id,
           provider: providerCosts.provider,
+          label: providerCosts.label,
           amountCents: providerCosts.amountCents,
         })
         .from(providerCosts)

@@ -4,8 +4,9 @@ import { costAllocations, providerCosts } from "../db/schema/costs";
 import { resources } from "../db/schema/resources";
 import { refreshAllocationsInTx } from "./auto-allocate";
 import { domainShares } from "./aws-domains";
-import type { AwsMetering, AwsReport } from "./aws-model";
+import type { AwsMetering } from "./aws-model";
 import { buildAwsReport } from "./aws-report";
+import { readAwsReport } from "./aws-snapshot";
 import { toEurCents } from "./fx";
 import { AWS_COST_LABEL, AWS_DNS_LABEL_PREFIX, periodOf } from "./margin";
 
@@ -47,42 +48,64 @@ function domainName(name: string) {
     .replace(/^www\./, "");
 }
 
-// Each public hosted zone has one vote, including zones without an active CI.
+// Reserve the shares of private and unmatched zones for the account.
 // Sorting assigns leftover cents consistently across inventory page orders.
 export function splitDnsCost(input: { zones: DnsZoneShape[]; route53Cents: number }) {
   const names = input.zones
-    .filter((z) => !z.private)
-    .map((z) => domainName(z.name))
-    .sort();
+    .map((z) => (z.private ? null : domainName(z.name)))
+    .sort((a, b) => (a ?? "").localeCompare(b ?? ""));
   const cents = input.route53Cents;
   if (!names.length || cents <= 0) return [];
   const base = Math.floor(cents / names.length);
   return names
-    .map((zone, i) => ({ zone, cents: base + Number(i < cents % names.length) }))
+    .flatMap((zone, i) => (zone ? [{ zone, cents: base + Number(i < cents % names.length) }] : []))
     .filter((part) => part.cents > 0);
 }
 
+function priorPeriod(period: string) {
+  const d = new Date(`${period}-01T00:00:00Z`);
+  d.setUTCMonth(d.getUTCMonth() - 1);
+  return periodOf(d);
+}
+
+// Only reconcile months created under the new model. A final CE response closes the month.
+export async function needsAwsClose(now: Date) {
+  const period = priorPeriod(periodOf(now));
+  const rows = await db
+    .select()
+    .from(providerCosts)
+    .where(
+      and(
+        eq(providerCosts.period, period),
+        eq(providerCosts.provider, "aws"),
+        eq(providerCosts.label, AWS_COST_LABEL),
+      ),
+    );
+  const report = readAwsReport(period, rows);
+  return !!report && (report.estimated || report.observedAt.slice(0, 7) === period);
+}
+
 export async function ingestAwsCost(raw: Record<string, unknown>): Promise<void> {
-  const metering = (raw.cost as { metering?: AwsMetering } | undefined)?.metering;
-  if (!metering) return;
-  const report: AwsReport = buildAwsReport(metering, domainShares(metering));
-  const { period } = report;
+  const cost = raw.cost as { metering?: AwsMetering; previousMetering?: AwsMetering } | undefined;
+  if (!cost?.metering) return;
   const block = raw.zones as { list?: DnsZoneShape[]; count?: number } | undefined;
   const zones = block?.list;
-  const completeZones =
-    Array.isArray(zones) && (block?.count == null || block.count === zones.length);
-  const amounts = new Map<string, number>();
-  for (const { zone, cents } of splitDnsCost({
-    zones: completeZones ? zones : [],
-    route53Cents: report.dnsCents,
-  })) {
-    amounts.set(zone, (amounts.get(zone) ?? 0) + cents);
-  }
-  for (const term of report.domains) {
-    const name = domainName(term.domain);
-    amounts.set(name, (amounts.get(name) ?? 0) + term.shareCents);
-  }
+  const complete = Array.isArray(zones) && (block?.count == null || block.count === zones.length);
+  await saveAwsPeriod(
+    cost.metering,
+    complete ? zones.map((z) => ({ name: z.name, private: !!z.private })) : null,
+    false,
+  );
+  if (cost.previousMetering?.period === priorPeriod(cost.metering.period))
+    await saveAwsPeriod(cost.previousMetering, null, true);
+}
 
+async function saveAwsPeriod(
+  metering: AwsMetering,
+  zones: DnsZoneShape[] | null,
+  closing: boolean,
+) {
+  const { period } = metering;
   await db.transaction(async (tx) => {
     await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${period}))`);
     const existing = await tx
@@ -91,24 +114,41 @@ export async function ingestAwsCost(raw: Record<string, unknown>): Promise<void>
       .where(and(eq(providerCosts.provider, "aws"), eq(providerCosts.period, period)))
       .for("update");
     const account = existing.find((p) => p.label === AWS_COST_LABEL);
-    const previous = account?.metadata.awsReport as AwsReport | undefined;
-    if (previous && Date.parse(previous.observedAt) > Date.parse(report.observedAt)) return;
+    const previous = readAwsReport(period, existing);
+    if (
+      closing &&
+      (!previous || (!previous.estimated && previous.observedAt.slice(0, 7) !== period))
+    )
+      return;
+    if (previous && Date.parse(previous.observedAt) > Date.parse(metering.observedAt)) return;
     const stale = existing.filter(
       (p) => p.source === "metered" && p.label.startsWith(`${AWS_DNS_LABEL_PREFIX} `),
     );
-    // Keep an existing breakdown intact if either inventory feed was unavailable.
-    // On first import the unsupported portion remains in account overhead.
-    const lostDns = !completeZones && stale.length > 0 && (previous?.dnsCents ?? 1) > 0;
-    const lostTerms = metering.domains === null && previous?.domains.some((d) => d.shareCents > 0);
-    if (account && (lostDns || lostTerms)) {
-      await tx
-        .update(providerCosts)
-        .set({
-          metadata: { ...account.metadata, awsAttemptAt: report.observedAt },
-          updatedAt: new Date(),
-        })
-        .where(eq(providerCosts.id, account.id));
-      return;
+    // Reuse the month's zone inventory when closing it, never today's topology.
+    const knownZones = zones ?? (account?.metadata.awsZones as DnsZoneShape[] | undefined);
+    const coverage = domainShares(metering);
+    if (!zones && !closing)
+      coverage.warnings.push(
+        knownZones
+          ? "Die DNS-Verteilung basiert auf dem letzten vollständigen Zonenbestand."
+          : "Ohne Zonenbestand bleiben DNS-Kosten im AWS-Konto.",
+      );
+    if (!metering.domains && previous) {
+      coverage.domains = previous.domains;
+      coverage.warnings.push(
+        "Die bisherigen Domainanteile bleiben bis zum nächsten vollständigen Abgleich erhalten.",
+      );
+    }
+    const report = buildAwsReport(metering, coverage);
+    const amounts = new Map<string, number>();
+    for (const { zone, cents } of splitDnsCost({
+      zones: knownZones ?? [],
+      route53Cents: report.dnsCents,
+    }))
+      amounts.set(zone, (amounts.get(zone) ?? 0) + cents);
+    for (const term of report.domains) {
+      const name = domainName(term.domain);
+      amounts.set(name, (amounts.get(name) ?? 0) + term.shareCents);
     }
     const domains = await tx
       .select({ id: resources.id, name: resources.externalId })
@@ -116,6 +156,12 @@ export async function ingestAwsCost(raw: Record<string, unknown>): Promise<void>
       .where(and(eq(resources.type, "domain"), eq(resources.status, "active")))
       .orderBy(resources.id);
     const byName = new Map(domains.map((d) => [domainName(d.name), d.id]));
+    if (closing) {
+      byName.clear();
+      for (const row of stale)
+        if (row.resourceId)
+          byName.set(row.label.slice(AWS_DNS_LABEL_PREFIX.length + 1), row.resourceId);
+    }
     const retained = new Set<string>();
     let overhead = report.operatingCents;
     async function save(
@@ -155,12 +201,18 @@ export async function ingestAwsCost(raw: Record<string, unknown>): Promise<void>
     await save(AWS_COST_LABEL, overhead, null, {
       ...account?.metadata,
       awsReport: report,
+      awsZones: knownZones,
       awsAttemptAt: report.observedAt,
     });
 
     // Deleting a pool cascades to its shares. Keep explicitly assigned pools at zero.
     const removed = stale.filter((p) => !retained.has(p.label)).map((p) => p.id);
-    if (removed.length) {
+    if (closing && removed.length) {
+      await tx
+        .update(providerCosts)
+        .set({ amountCents: 0 })
+        .where(inArray(providerCosts.id, removed));
+    } else if (removed.length) {
       const manual = await tx
         .select({ id: costAllocations.providerCostId })
         .from(costAllocations)
