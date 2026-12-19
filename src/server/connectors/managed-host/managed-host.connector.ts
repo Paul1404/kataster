@@ -1,19 +1,20 @@
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import * as v from "valibot";
 import { backupEstimate } from "../../costs/backblaze";
-import { activeHosts, latestPlan, members } from "../../costs/contabo";
+import { latestPlan } from "../../costs/contabo";
 import { periodOf } from "../../costs/margin";
 import { db } from "../../db";
 import { hostInventory } from "../../db/schema/host-inventory";
-import { summarizeHost } from "../../host-inventory/schema";
+import { resources } from "../../db/schema/resources";
+import { summarizeHost, vertexHost } from "../../host-inventory/schema";
 import { defineConnector } from "../define";
 
 export const managedHostConnector = defineConnector({
   id: "managed-host",
-  name: "Contabo, Stalwart und GitOps",
+  name: "Vertex und verwaltete Hosts",
   icon: "Server",
   description:
-    "Hostinventar mit Stalwart-Postfächern, rootless Containern und verschlüsseltem Backblaze-B2-Backup. Datenstand und fehlende Kosten bleiben sichtbar.",
+    "Inventar von Clustern, Knoten, Container-Vorlagen, Stalwart-Postfächern und B2-Backups. Datenstand und fehlende Kosten bleiben sichtbar.",
   kind: "source",
   capabilities: { probe: true, inventory: true },
   configSchema: v.object({}),
@@ -31,16 +32,24 @@ export const managedHostConnector = defineConnector({
     });
     if (row) {
       const latest = await latestPlan(db, periodOf(ctx.now));
-      const ids = latest ? members(latest.plan) : [];
-      const covered =
-        ids.length > 0 &&
-        (await activeHosts(db)).some((h) => h.name === target && ids.includes(h.id));
+      const host =
+        latest &&
+        (await db.query.resources.findFirst({
+          columns: { id: true },
+          where: and(
+            eq(resources.type, "host"),
+            eq(resources.provider, "other"),
+            eq(resources.externalId, target),
+            eq(resources.status, "active"),
+          ),
+        }));
+      const vertex = vertexHost(latest?.plan, host?.id);
       const period = periodOf(ctx.now);
       const estimate =
         row.payload.backup && row.payload.backupMonthlyCents == null
           ? await backupEstimate(db, target, period)
           : null;
-      return summarizeHost(row.payload, ctx.now, covered, estimate?.period === period);
+      return summarizeHost(row.payload, ctx.now, vertex, estimate?.period === period);
     }
     return {
       status: "unknown",

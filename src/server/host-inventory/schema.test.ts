@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseHostSnapshot, summarizeHost } from "./schema";
+import { containerMetadata, parseHostSnapshot, summarizeHost, vertexHost } from "./schema";
 
 const now = new Date("2026-10-25T12:00:00Z");
 const snapshot = {
@@ -58,4 +58,30 @@ describe("authoritative host inventory", () => {
       summarizeHost(parseHostSnapshot(snapshot, now), new Date("2026-10-25T13:00:00Z")).status,
     ).toBe("unknown");
   });
+});
+
+it("only classifies valid templates on the planned logical cluster", () => {
+  const plan = {
+    clusterId: "cluster",
+    nodes: [{ resourceId: "node", serverCents: 0, networkCents: 0 }],
+    imageStorageCents: 0,
+  };
+  const cluster = vertexHost(plan, "cluster");
+  const container = parseHostSnapshot(snapshot, now).containers[0]!;
+  for (const kind of ["deployments", "statefulsets", "daemonsets"]) {
+    const c = { ...container, name: `${kind}/example/app` };
+    expect(containerMetadata(snapshot.hostname, c, cluster).vertex).toEqual({
+      role: "template",
+      clusterId: "cluster",
+      namespace: "site",
+      kind,
+      controller: "example",
+      name: "app",
+    });
+    for (const host of [vertexHost(plan, "node"), vertexHost(plan, "other"), vertexHost()]) {
+      expect(containerMetadata(snapshot.hostname, c, host)).not.toHaveProperty("vertex");
+    }
+  }
+  expect(containerMetadata(snapshot.hostname, container, cluster)).not.toHaveProperty("vertex");
+  expect(() => parseHostSnapshot({ ...snapshot, vertex: cluster }, now)).toThrow();
 });

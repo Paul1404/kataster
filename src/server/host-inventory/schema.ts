@@ -1,4 +1,6 @@
 import * as v from "valibot";
+import type { ClusterPlan } from "../costs/contabo";
+import { parseController } from "../vertex/controller";
 
 const text = v.pipe(v.string(), v.minLength(1), v.maxLength(500));
 const bytes = v.pipe(v.number(), v.integer(), v.minValue(0), v.maxValue(Number.MAX_SAFE_INTEGER));
@@ -59,15 +61,37 @@ export function parseHostSnapshot(input: unknown, now = new Date()): HostSnapsho
   return snapshot;
 }
 
+export function vertexHost(plan?: ClusterPlan, hostId?: string) {
+  if (!plan || !hostId) return undefined;
+  const { clusterId } = plan;
+  if (hostId === clusterId) return { role: "cluster", clusterId } as const;
+  if (plan.nodes.some((node) => node.resourceId === hostId))
+    return { role: "node", clusterId } as const;
+}
+
+export function containerMetadata(
+  hostname: string,
+  container: HostSnapshot["containers"][number],
+  host: ReturnType<typeof vertexHost>,
+) {
+  const identity = host?.role === "cluster" && parseController(container.site, container.name);
+  return {
+    ...container,
+    source: "managed-host",
+    hostname,
+    ...(identity && { vertex: { role: "template", clusterId: host.clusterId, ...identity } }),
+  };
+}
+
 export function summarizeHost(
   snapshot: HostSnapshot,
   now = new Date(),
-  covered = false,
+  vertex?: ReturnType<typeof vertexHost>,
   backupCovered = false,
 ) {
   const stale = now.getTime() - Date.parse(snapshot.observedAt) > 2_700_000;
   const missingCosts =
-    (!covered && snapshot.hostMonthlyCents == null) ||
+    (!vertex && snapshot.hostMonthlyCents == null) ||
     (snapshot.backup != null && !backupCovered && snapshot.backupMonthlyCents == null);
   return {
     status: stale ? ("unknown" as const) : missingCosts ? ("degraded" as const) : ("up" as const),
@@ -76,6 +100,7 @@ export function summarizeHost(
       ? "Hostinventar seit über 45 Minuten nicht aktualisiert"
       : `${snapshot.mailboxes.length} Stalwart-Postfächer, ${snapshot.containers.length} Container${missingCosts ? "; Contabo-/B2-Kosten noch unvollständig" : ""}`,
     raw: {
+      vertex,
       hostname: snapshot.hostname,
       os: snapshot.os,
       observedAt: snapshot.observedAt,
