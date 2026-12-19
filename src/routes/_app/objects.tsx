@@ -247,7 +247,7 @@ function ObjectsPage() {
           </span>
           {period && (
             <span>
-              Kosten {formatPeriod(period)}: {formatEuro(totalCost)}
+              Betriebskosten für {formatPeriod(period)}: {formatEuro(totalCost)}
             </span>
           )}
         </div>
