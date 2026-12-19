@@ -315,8 +315,7 @@ function AssignPanel({
         <div className="text-sm font-medium">Ressourcen zuordnen</div>
       </div>
       <p className="text-xs text-muted-foreground">
-        Das gesamte Inventar durchsuchen, Ressourcen auswählen und in einem Schritt zuordnen. Die
-        Zuordnung eines Railway-Projekts gilt auch für seine Services.
+        Wähle die Objekte aus, die du diesem Kunden zuordnen möchtest.
       </p>
 
       <Input

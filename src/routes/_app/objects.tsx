@@ -6,6 +6,7 @@ import { toast } from "sonner";
 import * as v from "valibot";
 import { BulkAssignBar } from "@/components/bulk-assign-bar";
 import { ConnectorGlyph } from "@/components/connector-glyph";
+import { InventoryLinks } from "@/components/inventory-links";
 import { ListToolbar } from "@/components/list-toolbar";
 import { PageHeader } from "@/components/page-header";
 import { Badge } from "@/components/ui/badge";
@@ -19,6 +20,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { formatEuro, formatPeriod, relativeTime, resourceTypeLabel } from "@/lib/format";
+import { compareProviders, providerLabel } from "@/lib/infrastructure";
 import { orpc, orpcClient } from "@/lib/orpc";
 import { useSelection } from "@/lib/use-selection";
 import { cn } from "@/lib/utils";
@@ -60,7 +62,8 @@ function ObjectsPage() {
       search: (prev) => {
         const next = { ...prev, ...patch };
         for (const k of Object.keys(next) as (keyof Search)[]) {
-          if (next[k] === "" || next[k] === undefined || next[k] === "all") delete next[k];
+          if (next[k] === "" || next[k] === undefined || (k !== "status" && next[k] === "all"))
+            delete next[k];
         }
         return next;
       },
@@ -68,7 +71,10 @@ function ObjectsPage() {
     });
 
   const types = useMemo(() => [...new Set(rows.map((r) => r.type))].sort(), [rows]);
-  const providers = useMemo(() => [...new Set(rows.map((r) => r.provider))].sort(), [rows]);
+  const providers = useMemo(
+    () => [...new Set(rows.map((r) => r.provider))].sort(compareProviders),
+    [rows],
+  );
 
   const shown = useMemo(() => {
     const term = (search.q ?? "").trim().toLowerCase();
@@ -138,9 +144,10 @@ function ObjectsPage() {
     <div>
       <PageHeader
         title="Objekte"
-        description="Alle Configuration Items in einer Ansicht: filtern, auswählen, zuordnen. Die Filter stehen in der URL und lassen sich als Link teilen."
+        description="Vertex-Knoten, Workloads und AWS-Ressourcen nach Kunde und Kosten filtern."
       />
-      <div className="space-y-4 p-8">
+      <div className="space-y-4 p-4 sm:p-8">
+        <InventoryLinks />
         <ListToolbar
           search={search.q ?? ""}
           onSearch={(q) => set({ q })}
@@ -167,7 +174,7 @@ function ObjectsPage() {
               <SelectItem value="all">Alle Anbieter</SelectItem>
               {providers.map((p) => (
                 <SelectItem key={p} value={p}>
-                  {p}
+                  {providerLabel(p)}
                 </SelectItem>
               ))}
             </SelectContent>
@@ -209,7 +216,7 @@ function ObjectsPage() {
           </Select>
         </ListToolbar>
 
-        <div className="flex items-center justify-between text-xs text-muted-foreground">
+        <div className="flex flex-wrap gap-2 items-center justify-between text-xs text-muted-foreground">
           <span>
             {shown.length} von {rows.length} Objekten
           </span>
@@ -229,7 +236,7 @@ function ObjectsPage() {
             </div>
           ) : (
             <div className="overflow-x-auto">
-              <table className="w-full text-sm">
+              <table className="w-full text-sm max-sm:[&_tr>*:nth-child(n+3)]:hidden">
                 <thead className="border-b border-border bg-muted/30 text-xs text-muted-foreground">
                   <tr>
                     <th className="w-10 px-3 py-2">
@@ -271,7 +278,7 @@ function ObjectsPage() {
                             aria-label={`${r.name} wählen`}
                           />
                         </td>
-                        <td className="max-w-[20rem] px-4 py-2">
+                        <td className="max-w-[65vw] sm:max-w-[20rem] px-4 py-2">
                           <Link
                             to="/ci/$id"
                             params={{ id: r.id }}
@@ -281,10 +288,22 @@ function ObjectsPage() {
                               connectorId={r.provider}
                               className="size-3.5 shrink-0 text-muted-foreground"
                             />
-                            <span className="truncate font-medium" title={r.externalId}>
+                            <span
+                              className="wrap-anywhere sm:truncate font-medium"
+                              title={r.externalId}
+                            >
                               {r.name}
                             </span>
                           </Link>
+                          <div className="mt-1 wrap-anywhere text-xs text-muted-foreground sm:hidden">
+                            <div>
+                              {resourceTypeLabel(r.type)} ({STATUS_LABEL[r.status]}){" "}
+                              {formatEuro(r.costCents)}
+                            </div>
+                            <div>{r.ownerName ?? "Nicht zugeordnet"}</div>
+                            {r.parentName && <div>Gehört zu {r.parentName}</div>}
+                            <div>Gesehen {relativeTime(r.lastSeenAt)}</div>
+                          </div>
                         </td>
                         <td className="px-4 py-2 text-xs">{resourceTypeLabel(r.type)}</td>
                         <td className="max-w-[12rem] truncate px-4 py-2 text-xs">

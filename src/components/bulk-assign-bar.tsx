@@ -83,7 +83,7 @@ export function BulkAssignBar({
         </button>
       )}
       {extra}
-      <div className="ml-auto flex items-center gap-2">
+      <div className="ml-auto flex min-w-0 flex-wrap items-center gap-2">
         <Select value={target} onValueChange={setTarget}>
           <SelectTrigger className="h-8 w-52">
             <UserRound className="mr-2 size-3.5 text-muted-foreground" />
