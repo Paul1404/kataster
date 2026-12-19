@@ -3,15 +3,17 @@ export interface AwsMetering {
   period: string;
   observedAt: string;
   estimated: boolean;
-  usage: { service: string; usageType: string; usd: string }[];
+  usage: { service: string; usageType: string; usd: string; day?: string }[];
   // Null indicates unavailable registrar detail. An empty list means no records.
-  domains: {
-    domain: string;
-    operation: string;
-    billedAt: string;
-    usd: string;
-    expiresAt: string | null;
-  }[] | null;
+  domains:
+    | {
+        domain: string;
+        operation: string;
+        billedAt: string;
+        usd: string;
+        expiresAt: string | null;
+      }[]
+    | null;
 }
 
 export interface AwsDomainTerm {
