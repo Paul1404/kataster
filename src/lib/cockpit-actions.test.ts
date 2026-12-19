@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { buildActionItems, type CockpitAttention } from "./cockpit-actions";
+import {
+  buildActionItems,
+  type CockpitAttention,
+  customerAttention,
+  poolAttention,
+} from "./cockpit-actions";
 
 const clean: CockpitAttention = {
   unassignedCount: 0,
@@ -23,7 +28,28 @@ describe("FinOps attention", () => {
       uncoveredPoolCents: 500,
     });
     expect(rows.map((r) => r.link.to)).toEqual(["/sources", "/objects", "/billing", "/costs"]);
+    expect(rows.map((r) => r.area)).toEqual(["platform", "customer", "customer", "platform"]);
     expect(rows.map((r) => r.id)).not.toContain("incidents");
     expect(rows[1]?.detail).toContain("10,00");
+  });
+});
+
+it("counts only customer services, including those without cost", () => {
+  const technical = ["host", "container", "backup", "dns_zone", "acm_cert", "ses_identity"].map(
+    (type) => ({ type, costCents: 999 }),
+  );
+  expect(buildActionItems({ ...clean, ...customerAttention(technical) })).toEqual([]);
+  expect(
+    customerAttention([
+      ...technical,
+      { type: "domain", costCents: 0 },
+      { type: "mailbox", costCents: 123 },
+    ]),
+  ).toEqual({ unassignedCount: 2, unassignedCostCents: 123 });
+});
+it("does not ask for distribution of an empty provider pool", () => {
+  expect(poolAttention([{ amountCents: 0 }, { amountCents: 160 }])).toEqual({
+    uncoveredPoolCount: 1,
+    uncoveredPoolCents: 160,
   });
 });
