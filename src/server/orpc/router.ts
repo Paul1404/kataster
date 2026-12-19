@@ -17,6 +17,7 @@ import { notificationsRouter } from "./routers/notifications.router";
 import { relationsRouter } from "./routers/relations.router";
 import { resourcesRouter } from "./routers/resources.router";
 import { searchRouter } from "./routers/search.router";
+import { vertexRouter } from "./routers/vertex.router";
 
 export const router = {
   assets: assetsRouter,
@@ -38,6 +39,7 @@ export const router = {
   relations: relationsRouter,
   resources: resourcesRouter,
   search: searchRouter,
+  vertex: vertexRouter,
 };
 
 export type AppRouter = typeof router;
