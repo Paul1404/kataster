@@ -15,6 +15,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { isCustomerResource } from "@/lib/customer-scope";
 import {
   formatBytes,
   formatDateTime,
@@ -116,7 +117,11 @@ export function CIDetail({ id, backTo }: { id: string; backTo: string }) {
   }
 
   const { resource, facets, children, servedBy, history, parent } = q.data;
-  const isHost = resource.type === "host";
+  const customerService = isCustomerResource(resource.type);
+  const vertexHost =
+    resource.type === "host" &&
+    resource.status === "active" &&
+    facets.some((f) => f.source === "managed-host");
   const decommissioned = resource.status === "decommissioned";
   const attributes = Object.entries(resource.metadata as Record<string, unknown>).filter(
     ([, v]) => v != null && v !== "" && !(Array.isArray(v) && v.length === 0),
@@ -125,20 +130,21 @@ export function CIDetail({ id, backTo }: { id: string; backTo: string }) {
   const kindLabel = resourceTypeLabel(resource.type);
 
   return (
-    <div>
+    <div className="wrap-anywhere [&_h1]:wrap-anywhere">
       <PageHeader
         title={resource.name}
-        description={`${kindLabel} · ${resource.externalId}`}
+        description={`${kindLabel} / ${resource.externalId}`}
         actions={
           <Link
-            to={backTo}
+            to={customerService ? backTo : "/objects"}
+            search={customerService ? undefined : { view: "technical" }}
             className="text-sm text-muted-foreground transition-colors hover:text-foreground"
           >
             Zurück
           </Link>
         }
       />
-      <div className="space-y-6 p-8">
+      <div className="space-y-6 p-4 sm:p-8">
         {/* Status / served-by + owner */}
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div className="flex flex-wrap items-center gap-3">
@@ -146,7 +152,7 @@ export function CIDetail({ id, backTo }: { id: string; backTo: string }) {
               {decommissioned ? "stillgelegt" : "aktiv"}
             </Badge>
             {parent && (
-              <span className="flex items-center gap-1.5 text-sm text-muted-foreground">
+              <span className="flex flex-wrap items-center gap-1.5 text-sm text-muted-foreground">
                 gehört zu{" "}
                 <Link
                   to="/ci/$id"
@@ -158,7 +164,7 @@ export function CIDetail({ id, backTo }: { id: string; backTo: string }) {
               </span>
             )}
             {servedBy.length > 0 && (
-              <span className="flex items-center gap-1.5 text-sm text-muted-foreground">
+              <span className="flex flex-wrap items-center gap-1.5 text-sm text-muted-foreground">
                 <Server className="size-4" />
                 bereitgestellt von{" "}
                 {servedBy.map((h, i) => (
@@ -176,7 +182,15 @@ export function CIDetail({ id, backTo }: { id: string; backTo: string }) {
               </span>
             )}
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            {vertexHost && (
+              <a
+                className="inline-flex min-h-11 items-center text-sm text-primary hover:underline"
+                href="/vertex"
+              >
+                Namespaces und Controller in Vertex
+              </a>
+            )}
             <Button
               variant="outline"
               size="sm"
@@ -185,23 +199,27 @@ export function CIDetail({ id, backTo }: { id: string; backTo: string }) {
             >
               {decommissioned ? "Reaktivieren" : "Stilllegen"}
             </Button>
-            <span className="text-xs text-muted-foreground">Eigentümer</span>
-            <Select
-              value={resource.ownerCustomerId ?? NONE}
-              onValueChange={(val) => assign.mutate(val === NONE ? null : val)}
-            >
-              <SelectTrigger className="h-8 w-52">
-                <SelectValue placeholder="Nicht zugeordnet" />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value={NONE}>Nicht zugeordnet</SelectItem>
-                {customers.map((c) => (
-                  <SelectItem key={c.id} value={c.id}>
-                    {c.name}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
+            {customerService && (
+              <>
+                <span className="text-xs text-muted-foreground">Eigentümer</span>
+                <Select
+                  value={resource.ownerCustomerId ?? NONE}
+                  onValueChange={(val) => assign.mutate(val === NONE ? null : val)}
+                >
+                  <SelectTrigger className="h-8 w-52">
+                    <SelectValue placeholder="Nicht zugeordnet" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value={NONE}>Nicht zugeordnet</SelectItem>
+                    {customers.map((c) => (
+                      <SelectItem key={c.id} value={c.id}>
+                        {c.name}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </>
+            )}
           </div>
         </div>
 
@@ -241,7 +259,6 @@ export function CIDetail({ id, backTo }: { id: string; backTo: string }) {
 
         {children.length > 0 && (
           <ChildrenSection
-            isHost={isHost}
             childrenRows={children}
             customers={customers.map((c) => ({ id: c.id, name: c.name }))}
             onChanged={() => qc.invalidateQueries({ queryKey: orpc.resources.key() })}
@@ -277,17 +294,20 @@ export function CIDetail({ id, backTo }: { id: string; backTo: string }) {
             </div>
             <Card className="divide-y divide-border p-0">
               {history.map((h) => (
-                <div key={h.id} className="flex items-center gap-3 px-4 py-2 text-sm">
+                <div
+                  key={h.id}
+                  className="flex flex-col gap-1 sm:flex-row sm:items-center sm:gap-3 px-4 py-2 text-sm"
+                >
                   <span className="w-36 shrink-0 text-xs text-muted-foreground">
                     {formatDateTime(h.createdAt)}
                   </span>
-                  <span className="min-w-0 flex-1 truncate">
+                  <span className="min-w-0 flex-1 wrap-anywhere">
                     {HISTORY_FIELD[h.field] ?? h.field}:{" "}
                     <span className="text-muted-foreground">{h.oldValue ?? "–"}</span>
                     {" → "}
                     <span className="font-medium">{h.newValue ?? "–"}</span>
                   </span>
-                  <span className="shrink-0 text-xs text-muted-foreground">
+                  <span className="wrap-anywhere text-xs text-muted-foreground">
                     {actorLabel(h.actor)}
                   </span>
                 </div>
@@ -301,30 +321,28 @@ export function CIDetail({ id, backTo }: { id: string; backTo: string }) {
 }
 
 interface ChildRow {
+  type: string;
   id: string;
   name: string;
   ownerCustomerId: string | null;
-  metadata: unknown;
 }
 
-/** A CI's children (a host's containers, a domain's mailboxes) with each one's
- * owner and a bulk assign bar, so a whole box can be attributed in one go. */
 function ChildrenSection({
-  isHost,
   childrenRows,
   customers,
   onChanged,
 }: {
-  isHost: boolean;
   childrenRows: ChildRow[];
   customers: { id: string; name: string }[];
   onChanged: () => Promise<unknown>;
 }) {
   const [busy, setBusy] = useState(false);
-  const ids = useMemo(() => childrenRows.map((c) => c.id), [childrenRows]);
+  const services = childrenRows.filter((c) => isCustomerResource(c.type));
+  const technical = childrenRows.filter((c) => !isCustomerResource(c.type));
+  const ids = services.map((c) => c.id);
   const sel = useSelection(ids);
   const customerName = useMemo(() => new Map(customers.map((c) => [c.id, c.name])), [customers]);
-  const unowned = childrenRows.filter((c) => !c.ownerCustomerId).length;
+  const unowned = services.filter((c) => !c.ownerCustomerId).length;
 
   async function assign(customerId: string | null) {
     setBusy(true);
@@ -346,72 +364,84 @@ function ChildrenSection({
   }
 
   return (
-    <section className="space-y-2">
-      <div className="flex items-center justify-between gap-2">
-        <div className="flex items-center gap-2 text-sm font-medium">
-          <Boxes className="size-4" />
-          {isHost ? "Container" : "Postfächer"} ({childrenRows.length})
-        </div>
-        {unowned > 0 && <span className="text-xs text-amber-500">{unowned} ohne Eigentümer</span>}
-      </div>
-      <Card className="divide-y divide-border p-0">
-        {childrenRows.map((c) => {
-          const selected = sel.selected.has(c.id);
-          return (
-            <label
-              key={c.id}
-              className={`flex cursor-pointer items-center gap-3 px-4 py-2 text-sm ${
-                selected ? "bg-primary/5" : "hover:bg-accent/30"
-              }`}
-            >
-              <input
-                type="checkbox"
-                className="size-4 accent-primary"
-                checked={selected}
-                onChange={() => sel.toggle(c.id)}
-              />
-              <span className="min-w-0 flex-1 truncate font-medium">{c.name}</span>
-              <span className="hidden max-w-[16rem] shrink-0 truncate text-xs text-muted-foreground md:inline">
-                {((c.metadata as Record<string, unknown>)?.image as string) ?? ""}
-              </span>
-              <span
-                className={`w-40 shrink-0 truncate text-right text-xs ${
-                  c.ownerCustomerId ? "text-foreground" : "text-muted-foreground"
-                }`}
+    <>
+      {technical.length > 0 && (
+        <section className="space-y-2">
+          <h2 className="flex items-center gap-2 text-sm font-medium">
+            <Boxes className="size-4" />
+            Technisches Inventar ({technical.length})
+          </h2>
+          <Card className="divide-y p-0">
+            {technical.map((c) => (
+              <Link
+                key={c.id}
+                to="/ci/$id"
+                params={{ id: c.id }}
+                className="flex flex-wrap items-center gap-2 px-4 py-3 text-sm hover:bg-accent/30"
               >
-                {c.ownerCustomerId
-                  ? (customerName.get(c.ownerCustomerId) ?? "zugeordnet")
-                  : "nicht zugeordnet"}
-              </span>
-            </label>
-          );
-        })}
-      </Card>
-      <BulkAssignBar
-        selectedCount={sel.selected.size}
-        visibleCount={childrenRows.length}
-        allSelected={sel.allSelected}
-        onSelectAll={sel.selectAll}
-        onClear={sel.clear}
-        customers={customers}
-        onAssign={assign}
-        allowUnassign
-        busy={busy}
-        extra={
-          unowned > 0 &&
-          sel.selected.size === 0 && (
-            <Button
-              size="sm"
-              variant="ghost"
-              onClick={() => {
-                for (const c of childrenRows) if (!c.ownerCustomerId) sel.toggle(c.id);
-              }}
-            >
-              Nur nicht zugeordnete wählen ({unowned})
-            </Button>
-          )
-        }
-      />
-    </section>
+                <span className="min-w-0 flex-1 wrap-anywhere">{c.name}</span>
+                <span className="text-xs text-muted-foreground">{resourceTypeLabel(c.type)}</span>
+              </Link>
+            ))}
+          </Card>
+        </section>
+      )}
+      {services.length > 0 && (
+        <section className="space-y-2">
+          <h2 className="text-sm font-medium">Kundendienste ({services.length})</h2>
+          <Card className="divide-y p-0">
+            {services.map((c) => (
+              <div key={c.id} className="flex items-center gap-3 px-4 py-2 text-sm">
+                <input
+                  type="checkbox"
+                  className="size-4 shrink-0 accent-primary"
+                  aria-label={`${c.name} wählen`}
+                  checked={sel.selected.has(c.id)}
+                  onChange={() => sel.toggle(c.id)}
+                />
+                <Link
+                  to="/ci/$id"
+                  params={{ id: c.id }}
+                  className="min-w-0 flex-1 wrap-anywhere hover:underline"
+                >
+                  {c.name}
+                  <span className="block text-xs text-muted-foreground">
+                    {resourceTypeLabel(c.type)},{" "}
+                    {c.ownerCustomerId
+                      ? (customerName.get(c.ownerCustomerId) ?? "zugeordnet")
+                      : "nicht zugeordnet"}
+                  </span>
+                </Link>
+              </div>
+            ))}
+          </Card>
+          <BulkAssignBar
+            selectedCount={sel.selected.size}
+            visibleCount={ids.length}
+            allSelected={sel.allSelected}
+            onSelectAll={sel.selectAll}
+            onClear={sel.clear}
+            customers={customers}
+            onAssign={assign}
+            allowUnassign
+            busy={busy}
+            extra={
+              unowned > 0 &&
+              sel.selected.size === 0 && (
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => {
+                    for (const c of services) if (!c.ownerCustomerId) sel.toggle(c.id);
+                  }}
+                >
+                  Nur nicht zugeordnete wählen ({unowned})
+                </Button>
+              )
+            }
+          />
+        </section>
+      )}
+    </>
   );
 }
