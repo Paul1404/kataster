@@ -14,7 +14,9 @@ import {
 } from "../../db/schema/costs";
 import { customerContacts, customers } from "../../db/schema/customers";
 import { invoices } from "../../db/schema/invoices";
+import { resourceSources } from "../../db/schema/resource-sources";
 import { resources } from "../../db/schema/resources";
+import { activeCustomerResource, customerResourceCount } from "../../resources/customer-scope";
 import { authed } from "../base";
 
 const Latitude = v.pipe(v.number(), v.minValue(-90), v.maxValue(90));
@@ -74,15 +76,22 @@ const ContactInput = v.object({
 
 // Per-customer capability rollup, derived from the owned resources. Mail is true
 // when the customer owns a mailbox even if a different customer owns the domain.
+function domainFacet(source: string) {
+  return sql<boolean>`exists(select 1 from ${resources} r join ${resourceSources} f on f.resource_id = r.id
+    where r.owner_customer_id = "customers"."id" and r.status = 'active' and r.type = 'domain' and f.source = ${source})`;
+}
+
 const capabilityColumns = {
-  hasDns: sql<boolean>`exists(select 1 from ${resources} r where r.owner_customer_id = ${customers}."id" and r.status = 'active' and r.type = 'dns_zone')`,
-  hasRegistry: sql<boolean>`exists(select 1 from ${resources} r where r.owner_customer_id = ${customers}."id" and r.status = 'active' and r.type = 'registered_domain')`,
-  hasWeb: sql<boolean>`exists(select 1 from ${resources} r where r.owner_customer_id = ${customers}."id" and r.status = 'active' and r.type in ('cloudfront_distribution','container','railway_service'))`,
-  hasCloudfront: sql<boolean>`exists(select 1 from ${resources} r where r.owner_customer_id = ${customers}."id" and r.status = 'active' and r.type = 'cloudfront_distribution')`,
-  hasMail: sql<boolean>`exists(select 1 from ${resources} r where r.owner_customer_id = ${customers}."id" and r.status = 'active' and r.type in ('mailbox','mail_domain','ses_identity','ses_tenant'))`,
+  hasDns: domainFacet("dns"),
+  hasRegistry: sql<boolean>`${domainFacet("registry")} or exists(select 1 from ${resources} r where r.owner_customer_id = "customers"."id" and r.status = 'active' and r.type = 'registered_domain')`,
+  hasWeb: domainFacet("cloudfront"),
+  hasCloudfront: domainFacet("cloudfront"),
+  hasMail: sql<boolean>`${domainFacet("ses")} or exists(select 1 from ${resources} r where r.owner_customer_id = "customers"."id" and r.status = 'active' and r.type in ('mailbox','mail_domain','ses_tenant'))`,
   registryExpiresAt: sql<
     string | null
-  >`(select min((r.metadata->>'registryExpiresAt')::timestamptz) from ${resources} r where r.owner_customer_id = ${customers}."id" and r.status = 'active' and r.type = 'registered_domain')`,
+  >`(select min(coalesce(f.data->>'expiresAt', r.metadata->>'registryExpiresAt')::timestamptz)
+    from ${resources} r left join ${resourceSources} f on f.resource_id = r.id and f.source = 'registry'
+    where r.owner_customer_id = "customers"."id" and r.status = 'active' and r.type in ('domain','registered_domain'))`,
 };
 
 export const customersRouter = {
@@ -92,7 +101,7 @@ export const customersRouter = {
         ...getTableColumns(customers),
         // Count the unified inventory owned by this customer (domains, zones, SES
         // identities/tenants, distributions, certs, mailboxes, containers, ...).
-        resourceCount: sql<number>`(select count(*)::int from ${resources} where ${resources.ownerCustomerId} = ${customers}."id" and ${resources.status} = 'active')`,
+        resourceCount: customerResourceCount,
         ...capabilityColumns,
       })
       .from(customers)
@@ -123,7 +132,7 @@ export const customersRouter = {
             parentResourceId: resources.parentResourceId,
           })
           .from(resources)
-          .where(eq(resources.ownerCustomerId, input.id))
+          .where(and(activeCustomerResource, eq(resources.ownerCustomerId, input.id)))
           .orderBy(asc(resources.provider), asc(resources.type), asc(resources.name)),
         db
           .select({

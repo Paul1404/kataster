@@ -1,5 +1,6 @@
 import { and, asc, eq, sql } from "drizzle-orm";
 import * as v from "valibot";
+import { isCustomerResource } from "../../lib/customer-scope";
 import {
   applyOwnerSuggestions,
   loadMarginReport,
@@ -24,6 +25,7 @@ import {
 } from "../host-inventory/service";
 import { createInvoice, listInvoices } from "../invoices/service";
 import { checksQueue } from "../queue/checks.queue";
+import { customerResourceCount } from "../resources/customer-scope";
 import { assignOwnerWithHistory } from "../resources/history";
 
 // A small, stateless MCP (Model Context Protocol) server exposing Kataster's inventory,
@@ -197,7 +199,7 @@ const TOOLS: Tool[] = [
           name: customers.name,
           kind: customers.kind,
           status: customers.status,
-          resourceCount: sql<number>`(select count(*)::int from ${resources} where ${resources.ownerCustomerId} = ${customers}."id" and ${resources.status} = 'active')`,
+          resourceCount: customerResourceCount,
         })
         .from(customers)
         .orderBy(asc(customers.name));
@@ -211,7 +213,7 @@ const TOOLS: Tool[] = [
       provider: str("aws | hetzner | railway | mailcow | other"),
       type: str("e.g. mailbox, dns_zone, container, ses_tenant"),
       customerId: str("only resources owned by this customer"),
-      unownedOnly: { type: "boolean", description: "only resources with no owner" },
+      unownedOnly: { type: "boolean", description: "only unassigned customer services" },
       includeDecommissioned: {
         type: "boolean",
         description: "also list decommissioned resources (default: active only)",
@@ -237,6 +239,7 @@ const TOOLS: Tool[] = [
           (args.includeDecommissioned === true || r.status === "active") &&
           (!args.provider || r.provider === args.provider) &&
           (!args.type || r.type === args.type) &&
+          (!(args.customerId || args.unownedOnly) || isCustomerResource(r.type)) &&
           (!args.customerId || r.ownerCustomerId === args.customerId) &&
           (!args.unownedOnly || r.ownerCustomerId == null),
       );
@@ -305,7 +308,7 @@ const TOOLS: Tool[] = [
     name: "assign_resource_owner",
     scope: "write",
     description:
-      "Set (or clear, with null) the owning customer of one or more resources by their ids.",
+      "Set (or clear, with null) the owning customer of domains, registered domains, mailboxes, mail domains or SES tenants by id.",
     inputSchema: obj(
       {
         resourceIds: { type: "array", items: str(), minItems: 1 },

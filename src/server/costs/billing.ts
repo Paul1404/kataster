@@ -2,6 +2,7 @@
 // service feeds rows in, these functions decide what a tenant costs, what they
 // pay, which resources still lack an owner, and who probably owns them.
 
+import { isCustomerResource } from "../../lib/customer-scope";
 import { matchTenantToCustomer, nameTokens } from "../resources/map";
 import { type AllocationInput, type PoolInput, resolveAllocationsCents } from "./margin";
 
@@ -199,13 +200,13 @@ function matchDomain(
 
 // Parents whose owner a child may inherit. A host is shared infrastructure: its
 // (usually internal) owner says nothing about who the containers on it belong to.
-const INHERITABLE_PARENT_TYPES = new Set(["railway_project", "domain", "mail_domain", "dns_zone"]);
+const INHERITABLE_PARENT_TYPES = new Set(["domain", "mail_domain", "registered_domain"]);
 
 /**
  * Suggest an owner for each unassigned resource. Order of evidence:
  *  1. one of its hostnames sits under a domain a customer owns -> high
  *  2. the parent resource has an owner and is an ownership-bearing parent (a
- *     service under a project, a mailbox under a domain; never a host) -> high
+ *     mailbox under a domain) -> high
  *  3. its name shares distinctive tokens with exactly one customer -> medium
  * Resources without any evidence get no suggestion; leaving a resource
  * unassigned is better than billing the wrong tenant.
@@ -230,6 +231,7 @@ export function suggestOwners(input: {
 
   const out: OwnerSuggestion[] = [];
   for (const r of input.resources) {
+    if (!isCustomerResource(r.type)) continue;
     const hit = matchDomain(resourceHostnames(r), input.domainOwner);
     if (hit && !providerIds.has(hit.customerId)) {
       out.push({
@@ -315,7 +317,7 @@ export function buildStatements(input: {
   const charges = resolveCharges(input.period, input.positions, input.adjustments);
   const byOwner = new Map<string, typeof input.resources>();
   for (const r of input.resources) {
-    if (!r.ownerCustomerId) continue;
+    if (!isCustomerResource(r.type) || !r.ownerCustomerId) continue;
     const list = byOwner.get(r.ownerCustomerId);
     if (list) list.push(r);
     else byOwner.set(r.ownerCustomerId, [r]);

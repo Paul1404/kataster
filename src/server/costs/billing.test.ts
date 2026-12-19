@@ -115,7 +115,7 @@ describe("suggestOwners", () => {
       resources: [
         {
           id: "svc",
-          type: "railway_service",
+          type: "mailbox",
           name: "api",
           externalId: "s1",
           parentResourceId: "proj",
@@ -123,7 +123,7 @@ describe("suggestOwners", () => {
         },
       ],
       domainOwner,
-      ownerById: new Map([["proj", { customerId: "cust-b", type: "railway_project" }]]),
+      ownerById: new Map([["proj", { customerId: "cust-b", type: "mail_domain" }]]),
       customers,
     });
     expect(s).toEqual({
@@ -139,9 +139,9 @@ describe("suggestOwners", () => {
       resources: [
         {
           id: "c",
-          type: "container",
+          type: "mailbox",
           name: "shop",
-          externalId: "web/shop",
+          externalId: "info@shop.staging.example.de",
           parentResourceId: "host",
           metadata: { hosts: ["shop.staging.example.de"] },
         },
@@ -158,12 +158,54 @@ describe("suggestOwners", () => {
     });
   });
 
+  it.each([
+    "host",
+    "vps",
+    "node",
+    "container",
+    "backup",
+    "railway_service",
+    "railway_project",
+    "dns_zone",
+    "acm_cert",
+    "cloudfront_distribution",
+    "ses_identity",
+    "future_platform_type",
+  ])("ignores %s even with matching domain, name and parent", (type) => {
+    const resource = {
+      id: "x",
+      type,
+      name: customers[0]!.name,
+      externalId: "example.de",
+      parentResourceId: "dom",
+      metadata: { hosts: ["example.de"], aliases: ["example.de"] },
+    };
+    expect(
+      suggestOwners({
+        resources: [resource],
+        domainOwner,
+        ownerById: new Map([["dom", { type: "domain", customerId: "cust-a" }]]),
+        customers,
+      }),
+    ).toEqual([]);
+    const [statement] = buildStatements({
+      period: "2030-01",
+      customers: [{ id: "cust-a", name: "Example", kind: "customer_business" }],
+      resources: [{ ...resource, provider: "other", ownerCustomerId: "cust-a" }],
+      allocations: [],
+      pools: [],
+      positions: [],
+      adjustments: [],
+    });
+    expect(statement).toMatchObject({ freeResourceCount: 0, lines: [] });
+  });
+
   it("never inherits a host's owner", () => {
     const out = suggestOwners({
       resources: [
         {
           id: "c",
-          type: "container",
+          type: "mailbox",
           name: "matomo",
           externalId: "web/matomo",
           parentResourceId: "host",
@@ -259,7 +301,7 @@ describe("buildStatements", () => {
       ],
       resources: [
         { id: "r1", name: "alpha.de", type: "domain", provider: "aws", ownerCustomerId: "a" },
-        { id: "r2", name: "wp", type: "container", provider: "hetzner", ownerCustomerId: "a" },
+        { id: "r2", name: "wp", type: "ses_tenant", provider: "aws", ownerCustomerId: "a" },
         { id: "r3", name: "free", type: "mailbox", provider: "mailcow", ownerCustomerId: "a" },
         { id: "r4", name: "ops", type: "host", provider: "other", ownerCustomerId: "i" },
         { id: "r5", name: "lost", type: "container", provider: "hetzner", ownerCustomerId: null },
@@ -301,7 +343,8 @@ describe("buildStatements", () => {
     expect(a.revenueLines).toHaveLength(1);
     const i = statements[1]!;
     expect(i.billable).toBe(false);
-    expect(i.costCents).toBe(700);
+    expect(i.costCents).toBe(0);
+    expect(i.lines).toEqual([]);
     expect(i.revenueLines).toEqual([]);
   });
 });

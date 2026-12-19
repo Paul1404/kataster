@@ -48,6 +48,10 @@ customer owns each one, what it costs, and what is invoiced for it.
   suggestion pass then re-assigns it on the next check (owner thrash once a
   minute, audit trail full of noise). Procedures that write those typed tables
   must mirror the change onto the CI with `assignOwnerWithHistory`.
+- Only types in `src/lib/customer-scope.ts` accept direct customer ownership.
+  Keep historical infrastructure owners intact and exclude them from assignment,
+  suggestions, customer counts and billing. Resolve pooled shares before filtering
+  customer lines so the remaining shares retain their original amounts.
 - Owner and status changes go through `src/server/resources/history.ts`
   (`assignOwnerWithHistory`, `setResourceStatus`) so `resource_history`
   records who changed what: `user:<email>`, `worker`, or `mcp`. Never update
