@@ -278,3 +278,18 @@ are separate expenses. Cost allocation never changes customer prices.
 B2 estimates roll forward only on inventory ingestion for the matching active
 backup with explicit `metadata.recurring` and `metadata.estimated` flags.
 Never copy an old host's estimate to its replacement.
+
+## AWS cost basis
+
+Keep Cost Explorer expenditure, normalized operating costs and the month-end
+cash forecast distinct. Only operating costs enter the margin and service
+pools. Preserve decimal USD amounts until conversion, keep health checks,
+KMS and account tax out of automatic domain shares, and combine DNS and
+registrar coverage into one pool per domain. The daily worker reconciles
+the preceding provisional month using its saved zone inventory. Legacy
+months without an AWS report retain their original amounts.
+
+Run the AWS PostgreSQL integration test on an empty migrated local
+`kataster_aws_test` database with `KATASTER_AWS_TEST_SOCKET` set to a private
+`/tmp/katasteraws.XXXXXXXX` socket directory and
+`DATABASE_URL=postgresql:///kataster_aws_test?host=$KATASTER_AWS_TEST_SOCKET`.

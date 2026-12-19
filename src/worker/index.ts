@@ -12,7 +12,7 @@ import { loadConnectionSecret } from "../server/connections/service";
 import { requireConnector } from "../server/connectors/registry";
 import type { CheckResult } from "../server/connectors/types";
 import { refreshAutoAllocations } from "../server/costs/auto-allocate";
-import { ingestAwsCost, shouldRefreshAwsCost } from "../server/costs/ingest";
+import { ingestAwsCost, needsAwsClose, shouldRefreshAwsCost } from "../server/costs/ingest";
 import { periodOf } from "../server/costs/margin";
 import { assertEncryptionKey } from "../server/crypto/secrets";
 import { db } from "../server/db";
@@ -57,16 +57,25 @@ async function runCheck(assetId: string): Promise<void> {
     : {};
 
   const checkNow = new Date();
+  let reconcilePreviousCost = false;
   if (asset.connectorId === "aws" && config.pullCost) {
     // AWS Cost Explorer is billed per API call. Refresh cost data once a day.
     let pullCost = false;
     try {
-      pullCost = await shouldRefreshAwsCost(checkNow);
+      if (await shouldRefreshAwsCost(checkNow)) {
+        reconcilePreviousCost = await needsAwsClose(checkNow);
+        // Keep concurrent refreshes and failed imports from repeating paid calls.
+        const key = `kataster:aws-usage:${periodOf(checkNow)}`;
+        pullCost = (await redisConnection.set(key, "1", "EX", 86400, "NX")) === "OK";
+      }
     } catch (error) {
       // Fail closed: a database read problem must never turn into paid API spam.
       console.error("[worker] AWS cost refresh gate failed", (error as Error)?.message);
     }
-    config = { ...config, pullCost };
+    config = {
+      ...config,
+      pullCost,
+    };
   }
 
   const controller = new AbortController();
@@ -77,6 +86,7 @@ async function runCheck(assetId: string): Promise<void> {
     result = await connector.check(asset.target, config, secrets, {
       signal: controller.signal,
       now: checkNow,
+      reconcilePreviousCost,
     });
   } catch (error) {
     result = {
@@ -106,6 +116,11 @@ async function runCheck(assetId: string): Promise<void> {
     } catch (error) {
       console.error("[worker] aws sync failed", asset.id, (error as Error)?.message);
       result = recordProjectionFailure(result, "aws.inventory-and-cost", error, checkNow);
+    }
+    const cost = result.raw.cost as Record<string, unknown> | undefined;
+    if (cost) {
+      delete cost.metering;
+      delete cost.previousMetering;
     }
     for (const key of ["zones", "registry", "web", "ses", "tenants", "certs"]) {
       const block = result.raw[key] as { list?: unknown } | undefined;

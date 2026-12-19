@@ -440,6 +440,7 @@ export const dashboardRouter = {
     return {
       period,
       money: {
+        awsReport: margin.awsReport,
         costCents: margin.totalCostCents,
         chargeCents: margin.totalChargeCents,
         marginCents: margin.totalMarginCents,

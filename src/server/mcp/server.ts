@@ -249,7 +249,7 @@ const TOOLS: Tool[] = [
   {
     name: "margin_summary",
     description:
-      "Per-customer cost vs charge vs margin for a period (YYYY-MM, default current month), plus totals and unallocated overhead. Charges use the recurring price (carried forward from the latest earlier period when the month has none).",
+      "Operating costs, contract charges, margin and overhead for a month (YYYY-MM, default current month). awsReport separates actual AWS expenditure, normalized operating costs and the cash forecast when available.",
     inputSchema: obj({ period: str("YYYY-MM; defaults to the current month") }),
     async run(args) {
       return loadMarginReport(typeof args.period === "string" ? args.period : periodOf(new Date()));
@@ -528,11 +528,11 @@ const TOOLS: Tool[] = [
         .values({ provider, period, label, amountCents, source: "fixed" })
         .onConflictDoUpdate({
           target: [providerCosts.provider, providerCosts.period, providerCosts.label],
-          setWhere: not(isBackupEstimate),
+          setWhere: and(not(isBackupEstimate), eq(providerCosts.source, "fixed")),
           set: { amountCents },
         })
         .returning({ id: providerCosts.id });
-      if (!saved) throw new Error("B2 estimates are managed by inventory");
+      if (!saved) throw new Error("Provider-managed costs cannot be overwritten");
       return { ok: true };
     },
   },

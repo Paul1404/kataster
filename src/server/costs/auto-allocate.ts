@@ -3,7 +3,7 @@ import { db } from "../db";
 import { costAllocations, providerCosts } from "../db/schema/costs";
 import { resources } from "../db/schema/resources";
 import { carryPlan } from "./contabo";
-import { isPlatformPool } from "./margin";
+import { AWS_DNS_LABEL_PREFIX, isPlatformPool } from "./margin";
 
 // Leaf resource types that draw cost. Aggregate/parent resources are excluded so
 // the pool is not double-counted: a `host`/`vps` IS the thing the Hetzner pool
@@ -72,7 +72,7 @@ export function resourceWeight(type: string, metadata: Record<string, unknown>):
  *    else a caller-supplied set (e.g. mailboxes for a mail host), else the host
  *    itself so a serves-nobody box (a monitoring box) falls to its owner. The
  *    served-set is passed in `hostServed`; without it, containers are the default.
- *  - Provider-scoped pools (resourceId null, e.g. the AWS account total) split
+ *  - Provider-scoped pools (resourceId null, excluding platform overhead) split
  *    across that provider's leaf resources not already claimed by a host pool;
  *    one pool per provider (first by input order wins).
  * Weights within a pool are normalized so the whole pool is distributed, and
@@ -96,9 +96,14 @@ export function computeAutoAllocations(input: {
   // per resource and period), so a resource already claimed is never offered to a
   // later pool: without that, a domain's zone pool and the mail host's pool both
   // claimed the domain's mailboxes and the whole upsert failed.
+  const isDomainPool = (pool: AutoPool) =>
+    pool.provider === "aws" && pool.label?.startsWith(`${AWS_DNS_LABEL_PREFIX} `);
   for (const pool of input.pools) {
     if (!pool.resourceId || isPlatformPool(pool)) continue;
     const scoped = byId.get(pool.resourceId);
+    // A manually allocated or retired domain is absent from byId. Never
+    // redistribute its DNS and registration costs to child mailboxes.
+    if (isDomainPool(pool) && scoped?.type !== "domain") continue;
     const rs = (
       scoped && !EXCLUDED_TYPES.has(scoped.type)
         ? [scoped]
@@ -115,7 +120,7 @@ export function computeAutoAllocations(input: {
   // not already claimed by a host pool.
   const poolByProvider = new Map<string, AutoPool>();
   for (const p of input.pools) {
-    if (p.resourceId || isPlatformPool(p)) continue;
+    if (p.resourceId || isPlatformPool(p) || isDomainPool(p)) continue;
     if (!poolByProvider.has(p.provider)) poolByProvider.set(p.provider, p);
   }
   const byProvider = new Map<string, AutoResource[]>();

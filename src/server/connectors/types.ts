@@ -13,6 +13,7 @@ export interface CheckResult {
 }
 
 export interface CheckContext {
+  reconcilePreviousCost?: boolean;
   signal: AbortSignal;
   now: Date;
 }

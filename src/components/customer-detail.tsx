@@ -92,14 +92,14 @@ export function CustomerDetail({ id }: { id: string }) {
       <div className="space-y-6 wrap-anywhere p-4 sm:p-8">
         {/* Money for the current period */}
         <div className="grid gap-4 sm:grid-cols-3">
-          <Money label="Kosten" cents={c.costCents} />
-          <Money label="Preis" cents={c.chargeCents} />
+          <Money label="Betriebskosten" cents={c.costCents} />
+          <Money label="Berechnet" cents={c.chargeCents} />
           <Money label="Marge" cents={c.marginCents} signed />
         </div>
         {c.revenueLines.length === 0 && (
           <p className="-mt-2 text-xs text-muted-foreground">
             Für {formatPeriod(c.period)} wird nichts berechnet. Lege unten eine Vertragsposition an,
-            um die echte Marge zu sehen.
+            um den vereinbarten Preis zu berücksichtigen.
           </p>
         )}
 

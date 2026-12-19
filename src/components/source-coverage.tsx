@@ -25,7 +25,7 @@ export function SourceCoverage({ coverage: c }: { coverage: Coverage }) {
       "AWS",
       c.aws,
       c.awsUpdated
-        ? `Cost Explorer: ${formatDateTime(c.awsUpdated)}${c.awsDue ? " (Aktualisierung fällig)" : ""}`
+        ? `Betriebskosten laut Abgleich vom ${formatDateTime(c.awsUpdated)}${c.awsDue ? " (Aktualisierung fällig)" : ""}`
         : "Kein aktueller Monatswert aus Cost Explorer",
     ],
     [

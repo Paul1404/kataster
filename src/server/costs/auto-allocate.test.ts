@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { type AutoResource, computeAutoAllocations, resourceWeight } from "./auto-allocate";
 import { CLUSTER_LABEL } from "./contabo";
+import { AWS_COST_LABEL } from "./margin";
 
 const pool = (id: string, provider: string, resourceId: string | null = null) => ({
   id,
@@ -165,7 +166,11 @@ describe("computeAutoAllocations", () => {
     const mb1 = res("mb1", "mailcow", "mailbox", 1, "dom");
     const mb2 = res("mb2", "mailcow", "mailbox", 1, "dom");
     const out = computeAutoAllocations({
-      pools: [pool("mail", "hetzner", "mailhost"), pool("dns", "aws", "dom"), pool("acct", "aws")],
+      pools: [
+        pool("mail", "hetzner", "mailhost"),
+        pool("dns", "aws", "dom"),
+        { ...pool("acct", "aws"), label: AWS_COST_LABEL },
+      ],
       resources: [
         res("dom", "aws", "domain", 1),
         res("cf", "aws", "cloudfront_distribution", 1),
@@ -178,9 +183,17 @@ describe("computeAutoAllocations", () => {
     expect(by.get("dom")).toBe("dns");
     expect(by.get("mb1")).toBe("mail");
     expect(by.get("mb2")).toBe("mail");
-    // The account pool only covers what no scoped pool already charged.
-    expect(by.get("cf")).toBe("acct");
+    expect(by.has("cf")).toBe(false);
     expect(out.find((o) => o.resourceId === "dom")!.weight).toBe(1);
+  });
+
+  it("keeps unavailable domain pools off mailboxes and unrelated AWS objects", () => {
+    expect(
+      computeAutoAllocations({
+        pools: ["dom", null].map((id) => ({ ...pool("dns", "aws", id), label: "Route 53 a.test" })),
+        resources: [res("mb", "mailcow", "mailbox", 1, "dom"), res("other", "aws", "domain", 1)],
+      }),
+    ).toEqual([]);
   });
 
   it("never emits two allocations for one resource", () => {

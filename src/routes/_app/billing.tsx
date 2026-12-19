@@ -708,8 +708,8 @@ function StatementsSection({
         <div>
           <h2 className="text-sm font-medium">Abrechnung je Kunde ({formatPeriod(period)})</h2>
           <p className="text-xs text-muted-foreground">
-            Jede Zeile lässt sich aufklappen und zeigt, was berechnet wird und welche Ressource
-            welchen Anteil der Kosten trägt. Positionen pflegst du am Kunden.
+            Die Marge berücksichtigt die Betriebskosten mit anteiligen Domainkosten. Für die
+            Abrechnung gelten Vertragspositionen und einmalige Anpassungen.
           </p>
         </div>
         <Button
@@ -724,7 +724,7 @@ function StatementsSection({
       </div>
 
       <div className="grid gap-3 sm:grid-cols-3">
-        <Total label="Kosten (Kunden)" cents={totals.cost} />
+        <Total label="Betriebskosten (Kunden)" cents={totals.cost} />
         <Total label="Berechnet (Kunden)" cents={totals.charge} />
         <Total label="Marge" cents={totals.charge - totals.cost} signed />
       </div>

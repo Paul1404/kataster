@@ -1,203 +1,261 @@
-import { and, eq, inArray, isNotNull, notInArray } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, notInArray, sql } from "drizzle-orm";
 import { db } from "../db";
-import { providerCosts } from "../db/schema/costs";
+import { costAllocations, providerCosts } from "../db/schema/costs";
 import { resources } from "../db/schema/resources";
+import { refreshAllocationsInTx } from "./auto-allocate";
+import { domainShares } from "./aws-domains";
+import type { AwsMetering } from "./aws-model";
+import { buildAwsReport } from "./aws-report";
+import { readAwsReport } from "./aws-snapshot";
 import { toEurCents } from "./fx";
+import { AWS_COST_LABEL, AWS_DNS_LABEL_PREFIX, periodOf } from "./margin";
 
-export const AWS_COST_LABEL = "AWS account (auto)";
+export { AWS_COST_LABEL, AWS_DNS_LABEL_PREFIX };
 export const AWS_COST_REFRESH_INTERVAL_MS = 24 * 60 * 60 * 1000;
 
-/**
- * Cost Explorer charges per request and its source data normally refreshes daily.
- * Keep this decision independent of the asset's much faster monitoring cadence.
- */
 export function isAwsCostRefreshDue(lastUpdatedAt: Date | null, now: Date): boolean {
   if (!lastUpdatedAt) return true;
   return now.getTime() - lastUpdatedAt.getTime() >= AWS_COST_REFRESH_INTERVAL_MS;
 }
 
 export async function shouldRefreshAwsCost(now: Date): Promise<boolean> {
-  const period = `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, "0")}`;
   const [existing] = await db
-    .select({ updatedAt: providerCosts.updatedAt })
+    .select({ updatedAt: providerCosts.updatedAt, metadata: providerCosts.metadata })
     .from(providerCosts)
     .where(
       and(
         eq(providerCosts.provider, "aws"),
-        eq(providerCosts.period, period),
+        eq(providerCosts.period, periodOf(now)),
         eq(providerCosts.label, AWS_COST_LABEL),
       ),
     )
     .limit(1);
-
-  return isAwsCostRefreshDue(existing?.updatedAt ?? null, now);
+  // Upgrade a legacy pool immediately, but never retry paid calls at inventory cadence.
+  if (!existing?.metadata.awsReport && !existing?.metadata.awsAttemptAt) return true;
+  return isAwsCostRefreshDue(existing.updatedAt, now);
 }
 
-// Upsert a metered AWS cost pool from a check's Cost Explorer block. Keyed by the
-// fixed label so it refreshes in place once daily; the operator allocates it on
-// the margin page (CE gives the account total, not per-customer). Cost Explorer
-// reports USD, converted to EUR (the app's single reporting currency) at ingest.
-export async function ingestAwsCost(raw: Record<string, unknown>): Promise<void> {
-  const cost = raw.cost as
-    | {
-        amountCents?: number;
-        currency?: string;
-        period?: string;
-        byService?: Record<string, number>;
-      }
-    | undefined;
-  if (!cost || typeof cost.amountCents !== "number" || !cost.period) return;
-  const currency = cost.currency ?? "USD";
-
-  // Split the DNS services out onto the domains that cause them, so a customer's
-  // DNS cost is visible instead of averaged across every AWS resource. What is
-  // left over stays the account-wide pool, so the money still reconciles.
-  const dnsCents = await ingestAwsDnsCost(raw, cost.period, cost.byService ?? {}, currency);
-  const eurCents = Math.max(0, toEurCents(cost.amountCents, currency) - dnsCents);
-  await db
-    .insert(providerCosts)
-    .values({
-      provider: "aws",
-      period: cost.period,
-      label: AWS_COST_LABEL,
-      source: "metered",
-      amountCents: eurCents,
-      currency: "EUR",
-    })
-    .onConflictDoUpdate({
-      target: [providerCosts.provider, providerCosts.period, providerCosts.label],
-      set: {
-        amountCents: eurCents,
-        currency: "EUR",
-        source: "metered",
-        updatedAt: new Date(),
-      },
-    });
-}
-
-export const AWS_DNS_LABEL_PREFIX = "Route 53";
-
-/** A zone as the AWS connector reports it, reduced to what cost attribution needs. */
 export interface DnsZoneShape {
   name: string;
   private?: boolean;
-  dnssecEnabled?: boolean | null;
 }
 
-/**
- * Pure: split the two DNS line items across the zones that cause them.
- *  - Route 53 (hosted zone + query charges) splits evenly across public zones:
- *    every zone carries the same flat monthly hosted-zone fee.
- *  - KMS is the DNSSEC key signing keys, one per signed zone, so it splits evenly
- *    across the signed zones only.
- * Uses the period's actual charges rather than list prices, so a part-month or a
- * price change stays correct and the parts always add back up to the bill.
- */
-export function splitDnsCost(input: {
-  zones: DnsZoneShape[];
-  route53Cents: number;
-  kmsCents: number;
-}): { zone: string; cents: number }[] {
-  const publicZones = input.zones.filter((z) => !z.private);
-  if (publicZones.length === 0) return [];
-  const signed = publicZones.filter((z) => z.dnssecEnabled === true);
-  const perZone = input.route53Cents / publicZones.length;
-  const perSigned = signed.length > 0 ? input.kmsCents / signed.length : 0;
-
-  // Round with largest remainder, not per row: rounding each share on its own
-  // drifts by a cent or two and the pools stop adding up to the bill, which is
-  // exactly the kind of quiet gap this split exists to close.
-  const exact = publicZones.map((z) => ({
-    zone: z.name.replace(/\.$/, "").toLowerCase(),
-    value: perZone + (z.dnssecEnabled === true ? perSigned : 0),
-  }));
-  const target = Math.round(input.route53Cents + (signed.length > 0 ? input.kmsCents : 0));
-  const rows = exact.map((e) => ({ zone: e.zone, cents: Math.floor(e.value), rest: e.value % 1 }));
-  let left = target - rows.reduce((a, b) => a + b.cents, 0);
-  for (const r of [...rows].sort((a, b) => b.rest - a.rest)) {
-    if (left <= 0) break;
-    r.cents += 1;
-    left -= 1;
-  }
-  return rows.map(({ zone, cents }) => ({ zone, cents })).filter((r) => r.cents > 0);
+function domainName(name: string) {
+  return name
+    .trim()
+    .replace(/\.$/, "")
+    .toLowerCase()
+    .replace(/^www\./, "");
 }
 
-/**
- * Upsert one cost pool per DNS zone, scoped to that zone's Domain CI so the
- * allocator charges it to the domain's owner. Returns the EUR cents moved out of
- * the account pool. Zones with no Domain CI are left in the account pool rather
- * than invented as orphan pools.
- */
-async function ingestAwsDnsCost(
-  raw: Record<string, unknown>,
-  period: string,
-  byService: Record<string, number>,
-  currency: string,
-): Promise<number> {
-  const block = raw.zones as { list?: DnsZoneShape[] } | undefined;
-  const zones = block?.list;
-  if (!Array.isArray(zones) || zones.length === 0) return 0;
+// Reserve the shares of private and unmatched zones for the account.
+// Sorting assigns leftover cents consistently across inventory page orders.
+export function splitDnsCost(input: { zones: DnsZoneShape[]; route53Cents: number }) {
+  const names = input.zones
+    .map((z) => (z.private ? null : domainName(z.name)))
+    .sort((a, b) => (a ?? "").localeCompare(b ?? ""));
+  const cents = input.route53Cents;
+  if (!names.length || cents <= 0) return [];
+  const base = Math.floor(cents / names.length);
+  return names
+    .flatMap((zone, i) => (zone ? [{ zone, cents: base + Number(i < cents % names.length) }] : []))
+    .filter((part) => part.cents > 0);
+}
 
-  const parts = splitDnsCost({
-    zones,
-    route53Cents: byService["Amazon Route 53"] ?? 0,
-    kmsCents: byService["AWS Key Management Service"] ?? 0,
-  });
-  if (parts.length === 0) return 0;
+function priorPeriod(period: string) {
+  const d = new Date(`${period}-01T00:00:00Z`);
+  d.setUTCMonth(d.getUTCMonth() - 1);
+  return periodOf(d);
+}
 
-  const domainRows = await db
-    .select({ id: resources.id, externalId: resources.externalId })
-    .from(resources)
-    .where(eq(resources.type, "domain"));
-  const domainByName = new Map(domainRows.map((d) => [d.externalId.toLowerCase(), d.id]));
-
-  const keptLabels: string[] = [];
-  let movedEurCents = 0;
-  for (const part of parts) {
-    const resourceId = domainByName.get(part.zone);
-    if (!resourceId) continue;
-    const eurCents = toEurCents(part.cents, currency);
-    if (eurCents <= 0) continue;
-    const label = `${AWS_DNS_LABEL_PREFIX} ${part.zone}`;
-    keptLabels.push(label);
-    movedEurCents += eurCents;
-    await db
-      .insert(providerCosts)
-      .values({
-        provider: "aws",
-        period,
-        label,
-        resourceId,
-        source: "metered",
-        amountCents: eurCents,
-        currency: "EUR",
-      })
-      .onConflictDoUpdate({
-        target: [providerCosts.provider, providerCosts.period, providerCosts.label],
-        set: { amountCents: eurCents, resourceId, source: "metered", updatedAt: new Date() },
-      });
-  }
-
-  // Drop this period's DNS pools for zones that are gone (zone deleted or its
-  // Domain CI retired), so a removed zone stops inflating its owner's cost.
-  const stale = await db
-    .select({ id: providerCosts.id, label: providerCosts.label })
+// Only reconcile months created under the new model. A final CE response closes the month.
+export async function needsAwsClose(now: Date) {
+  const period = priorPeriod(periodOf(now));
+  const rows = await db
+    .select()
     .from(providerCosts)
     .where(
       and(
-        eq(providerCosts.provider, "aws"),
         eq(providerCosts.period, period),
-        eq(providerCosts.source, "metered"),
-        isNotNull(providerCosts.resourceId),
+        eq(providerCosts.provider, "aws"),
+        eq(providerCosts.label, AWS_COST_LABEL),
       ),
     );
-  const drop = stale
-    .filter((p) => p.label.startsWith(`${AWS_DNS_LABEL_PREFIX} `) && !keptLabels.includes(p.label))
-    .map((p) => p.id);
-  if (drop.length > 0) {
-    await db.delete(providerCosts).where(inArray(providerCosts.id, drop));
-  }
-  return movedEurCents;
+  const report = readAwsReport(period, rows);
+  return !!report && (report.estimated || report.observedAt.slice(0, 7) === period);
+}
+
+export async function ingestAwsCost(raw: Record<string, unknown>): Promise<void> {
+  const cost = raw.cost as { metering?: AwsMetering; previousMetering?: AwsMetering } | undefined;
+  if (!cost?.metering) return;
+  const block = raw.zones as { list?: DnsZoneShape[]; count?: number } | undefined;
+  const zones = block?.list;
+  const complete = Array.isArray(zones) && (block?.count == null || block.count === zones.length);
+  await saveAwsPeriod(
+    cost.metering,
+    complete ? zones.map((z) => ({ name: z.name, private: !!z.private })) : null,
+    false,
+  );
+  if (cost.previousMetering?.period === priorPeriod(cost.metering.period))
+    await saveAwsPeriod(cost.previousMetering, null, true);
+}
+
+async function saveAwsPeriod(
+  metering: AwsMetering,
+  zones: DnsZoneShape[] | null,
+  closing: boolean,
+) {
+  const { period } = metering;
+  await db.transaction(async (tx) => {
+    await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${period}))`);
+    const existing = await tx
+      .select()
+      .from(providerCosts)
+      .where(and(eq(providerCosts.provider, "aws"), eq(providerCosts.period, period)))
+      .for("update");
+    const account = existing.find((p) => p.label === AWS_COST_LABEL);
+    const previous = readAwsReport(period, existing);
+    if (
+      closing &&
+      (!previous || (!previous.estimated && previous.observedAt.slice(0, 7) !== period))
+    )
+      return;
+    if (previous && Date.parse(previous.observedAt) > Date.parse(metering.observedAt)) return;
+    const stale = existing.filter(
+      (p) => p.source === "metered" && p.label.startsWith(`${AWS_DNS_LABEL_PREFIX} `),
+    );
+    // Reuse the month's zone inventory when closing it, never today's topology.
+    const knownZones = zones ?? (account?.metadata.awsZones as DnsZoneShape[] | undefined);
+    const prior = priorPeriod(period);
+    const priorRows = await tx
+      .select()
+      .from(providerCosts)
+      .where(
+        and(
+          eq(providerCosts.period, prior),
+          eq(providerCosts.provider, "aws"),
+          eq(providerCosts.label, AWS_COST_LABEL),
+        ),
+      );
+    const coverage = domainShares(metering, readAwsReport(prior, priorRows)?.domains);
+    if (!zones && !closing)
+      coverage.warnings.push(
+        knownZones
+          ? "Die DNS-Verteilung basiert auf dem letzten vollständigen Zonenbestand."
+          : "Ohne Zonenbestand bleiben DNS-Kosten im AWS-Konto.",
+      );
+    if (!metering.domains && previous) {
+      coverage.domains = previous.domains;
+      coverage.warnings.push(
+        "Die bisherigen Domainanteile bleiben bis zum nächsten vollständigen Abgleich erhalten.",
+      );
+    }
+    const report = buildAwsReport(metering, coverage);
+    const billed = report.domains
+      .filter((d) => d.billedAt.startsWith(period))
+      .reduce((sum, d) => sum + d.amountCents, 0);
+    if (Math.abs(billed - report.registrarCents) > 1)
+      report.warnings.push(
+        "Die Domainbuchungen weichen vom Registrar-Betrag in Cost Explorer ab. Für die bisherigen Ausgaben gilt Cost Explorer.",
+      );
+    const amounts = new Map<string, number>();
+    for (const { zone, cents } of splitDnsCost({
+      zones: knownZones ?? [],
+      route53Cents: report.dnsCents,
+    }))
+      amounts.set(zone, (amounts.get(zone) ?? 0) + cents);
+    for (const term of report.domains) {
+      const name = domainName(term.domain);
+      amounts.set(name, (amounts.get(name) ?? 0) + term.shareCents);
+    }
+    const domains = await tx
+      .select({ id: resources.id, name: resources.externalId })
+      .from(resources)
+      .where(and(eq(resources.type, "domain"), eq(resources.status, "active")))
+      .orderBy(resources.id);
+    const byName = new Map(domains.map((d) => [domainName(d.name), d.id]));
+    if (closing) {
+      byName.clear();
+      for (const row of stale)
+        if (row.resourceId)
+          byName.set(row.label.slice(AWS_DNS_LABEL_PREFIX.length + 1), row.resourceId);
+    }
+    const retained = new Set<string>();
+    let overhead = report.operatingCents;
+    async function save(
+      label: string,
+      amountCents: number,
+      resourceId: string | null,
+      metadata?: Record<string, unknown>,
+    ) {
+      const values = {
+        amountCents,
+        resourceId,
+        currency: "EUR",
+        source: "metered" as const,
+        metadata,
+        updatedAt: new Date(),
+      };
+      const [saved] = await tx
+        .insert(providerCosts)
+        .values({ provider: "aws", period, label, ...values })
+        .onConflictDoUpdate({
+          target: [providerCosts.provider, providerCosts.period, providerCosts.label],
+          set: values,
+          setWhere: eq(providerCosts.source, "metered"),
+        })
+        .returning({ id: providerCosts.id });
+      if (!saved) throw new Error("AWS cost label conflicts with a fixed pool");
+    }
+    for (const [name, cents] of amounts) {
+      const id = byName.get(name);
+      if (!id || cents <= 0) continue;
+      const label = `${AWS_DNS_LABEL_PREFIX} ${name}`;
+      await save(label, cents, id);
+      retained.add(label);
+      overhead -= cents;
+    }
+    if (overhead < 0) throw new Error("AWS domain costs exceed operating costs");
+    await save(AWS_COST_LABEL, overhead, null, {
+      ...account?.metadata,
+      awsReport: report,
+      awsZones: knownZones,
+      awsAttemptAt: report.observedAt,
+    });
+
+    // Deleting a pool cascades to its shares. Keep explicitly assigned pools at zero.
+    const removed = stale.filter((p) => !retained.has(p.label)).map((p) => p.id);
+    if (closing && removed.length) {
+      await tx
+        .update(providerCosts)
+        .set({ amountCents: 0 })
+        .where(inArray(providerCosts.id, removed));
+    } else if (removed.length) {
+      const manual = await tx
+        .select({ id: costAllocations.providerCostId })
+        .from(costAllocations)
+        .where(
+          and(inArray(costAllocations.providerCostId, removed), eq(costAllocations.auto, false)),
+        );
+      const reserved = new Set(manual.map((a) => a.id));
+      await tx.delete(providerCosts).where(
+        inArray(
+          providerCosts.id,
+          removed.filter((id) => !reserved.has(id)),
+        ),
+      );
+      await tx
+        .update(providerCosts)
+        .set({ amountCents: 0 })
+        .where(
+          inArray(
+            providerCosts.id,
+            removed.filter((id) => reserved.has(id)),
+          ),
+        );
+    }
+    if (period === periodOf(new Date())) await refreshAllocationsInTx(tx, period);
+  });
 }
 
 // Upsert per-project Railway cost pools from a check's estimated-cost block. Each
