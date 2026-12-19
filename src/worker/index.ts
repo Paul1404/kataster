@@ -1,8 +1,3 @@
-/**
- * Kataster check worker. Runs scheduled connector probes and writes results to
- * Postgres. Deployed as a separate Railway service using the same image with a
- * different start command (bun run src/worker/index.ts).
- */
 import { Worker } from "bullmq";
 import { eq } from "drizzle-orm";
 import * as v from "valibot";
@@ -17,14 +12,14 @@ import { loadConnectionSecret } from "../server/connections/service";
 import { requireConnector } from "../server/connectors/registry";
 import type { CheckResult } from "../server/connectors/types";
 import { refreshAutoAllocations } from "../server/costs/auto-allocate";
-import { ingestAwsCost, ingestRailwayCost, shouldRefreshAwsCost } from "../server/costs/ingest";
+import { ingestAwsCost, shouldRefreshAwsCost } from "../server/costs/ingest";
 import { periodOf } from "../server/costs/margin";
 import { assertEncryptionKey } from "../server/crypto/secrets";
 import { db } from "../server/db";
 import { assets } from "../server/db/schema/assets";
 import { createHealthHandler } from "../server/http/health-handler";
 import { checkDependencies } from "../server/http/readiness";
-import { syncMailcowInventory } from "../server/mail/sync";
+
 import { CHECKS_QUEUE, type CheckJobData } from "../server/queue/checks.queue";
 import { redisConnection } from "../server/queue/connection";
 import { writeWorkerHeartbeat } from "../server/queue/heartbeat";
@@ -35,13 +30,7 @@ import {
   scheduleDataMaintenance,
 } from "../server/queue/maintenance.queue";
 import { pruneStaleCIs } from "../server/resources/ci";
-import {
-  syncAwsResources,
-  syncHetznerCloudResources,
-  syncMailResources,
-  syncRailwayResources,
-} from "../server/resources/sync";
-import { syncSsmInventory } from "../server/ssm/sync";
+import { syncAwsResources } from "../server/resources/sync";
 import { reconcileSchedulers } from "./reconcile";
 
 // The production workload has only a few dozen schedules. Keeping concurrency
@@ -52,11 +41,6 @@ const MAIL_POLL_CONCURRENCY = Number(process.env.MAIL_POLL_CONCURRENCY ?? 1);
 // Set to "false" to stop the worker from assigning owners on its own.
 const BILLING_AUTO_ASSIGN = process.env.BILLING_AUTO_ASSIGN !== "false";
 const HARD_TIMEOUT_MS = 90_000;
-const _MAIL_POLL_TIMEOUT_MS = 15_000;
-const _MAIL_EVENTS_RETENTION_DAYS = Number(process.env.MAIL_EVENTS_RETENTION_DAYS ?? 7);
-// Prune retention roughly once an hour (every Nth ~10s poll), not on every run.
-const _PRUNE_EVERY_RUNS = 360;
-const _mailPollRuns = 0;
 // Sweep CIs/facets no source has confirmed in this long (a removed host/domain).
 const CI_STALE_DAYS = 3;
 const PRUNE_CI_EVERY_RUNS = 500;
@@ -68,12 +52,13 @@ async function runCheck(assetId: string): Promise<void> {
 
   const connector = requireConnector(asset.connectorId);
   let config = v.parse(connector.configSchema, asset.config) as Record<string, unknown>;
-  const secrets = asset.connectionId ? await loadConnectionSecret(asset.connectionId) : {};
+  const secrets = asset.connectionId
+    ? await loadConnectionSecret(asset.connectionId, asset.connectorId)
+    : {};
 
   const checkNow = new Date();
   if (asset.connectorId === "aws" && config.pullCost) {
-    // AWS Cost Explorer is billed per API call. The AWS asset itself may run every
-    // minute, but cost data only needs one persistent refresh per day.
+    // AWS Cost Explorer is billed per API call. Refresh cost data once a day.
     let pullCost = false;
     try {
       pullCost = await shouldRefreshAwsCost(checkNow);
@@ -104,21 +89,6 @@ async function runCheck(assetId: string): Promise<void> {
     clearTimeout(timer);
   }
 
-  // Mailcow: reconcile the domain/mailbox inventory, then drop the heavy
-  // per-mailbox list so it does not bloat every retained history row.
-  if (asset.connectorId === "mailcow") {
-    try {
-      await syncMailcowInventory(asset.id, result.raw);
-      await syncMailResources(asset);
-      result = recordProjectionSuccess(result, "mailcow.inventory", checkNow);
-    } catch (error) {
-      console.error("[worker] mailcow sync failed", asset.id, (error as Error)?.message);
-      result = recordProjectionFailure(result, "mailcow.inventory", error, checkNow);
-    }
-    const mb = result.raw.mailboxes as { list?: unknown } | undefined;
-    if (mb && "list" in mb) delete (mb as { list?: unknown }).list;
-  }
-
   // AWS: reconcile the normalized domain/CloudFront/cert inventory, then drop the
   // heavy per-service lists so they do not bloat every retained history row.
   if (asset.connectorId === "aws") {
@@ -128,7 +98,7 @@ async function runCheck(assetId: string): Promise<void> {
       if (Array.isArray(certs)) await syncCertificates(asset.id, "acm", certs);
       // Project the synced typed inventory (+ SES tenants) into the resources table.
       await syncAwsResources(asset, result.raw);
-      // Drop findings for decommissioned domains (and clear a now-clean status).
+      // Drop findings for decommissioned domains.
       await suppressDecommissionedFindings(asset.id, result);
       // Optional: roll month-to-date AWS spend into a metered cost pool.
       await ingestAwsCost(result.raw);
@@ -140,63 +110,6 @@ async function runCheck(assetId: string): Promise<void> {
     for (const key of ["zones", "registry", "web", "ses", "tenants", "certs"]) {
       const block = result.raw[key] as { list?: unknown } | undefined;
       if (block && "list" in block) delete (block as { list?: unknown }).list;
-    }
-  }
-
-  // SSM: reconcile managed-node patch state + patch history, then drop the heavy
-  // per-node patch lists so they do not bloat retained check history.
-  if (asset.connectorId === "ssm") {
-    try {
-      await syncSsmInventory(asset, result.raw);
-      result = recordProjectionSuccess(result, "ssm.inventory", checkNow);
-    } catch (error) {
-      console.error("[worker] ssm sync failed", asset.id, (error as Error)?.message);
-      result = recordProjectionFailure(result, "ssm.inventory", error, checkNow);
-    }
-    const hb = result.raw.hosts as { list?: unknown } | undefined;
-    if (hb && "list" in hb) delete (hb as { list?: unknown }).list;
-  }
-
-  // Hetzner Cloud: enrich host CIs with hardware + monthly price, and upsert a
-  // per-host cost pool, then drop the heavy server list.
-  if (asset.connectorId === "hetzner-cloud") {
-    try {
-      await syncHetznerCloudResources(asset, result.raw);
-      result = recordProjectionSuccess(result, "hetzner-cloud.inventory-and-cost", checkNow);
-    } catch (error) {
-      console.error("[worker] hetzner-cloud sync failed", asset.id, (error as Error)?.message);
-      result = recordProjectionFailure(result, "hetzner-cloud.inventory-and-cost", error, checkNow);
-    }
-    const sb = result.raw.servers as { list?: unknown } | undefined;
-    if (sb && "list" in sb) delete (sb as { list?: unknown }).list;
-  }
-
-  // Railway: project projects + services into resources, then roll estimated
-  // per-project spend into cost pools; finally drop the heavy list.
-  if (asset.connectorId === "railway") {
-    try {
-      await syncRailwayResources(asset, result.raw);
-      await ingestRailwayCost(result.raw);
-      result = recordProjectionSuccess(result, "railway.inventory-and-cost", checkNow);
-    } catch (error) {
-      console.error("[worker] railway sync failed", asset.id, (error as Error)?.message);
-      result = recordProjectionFailure(result, "railway.inventory-and-cost", error, checkNow);
-    }
-    const pb = result.raw.projects as { list?: unknown } | undefined;
-    if (pb && "list" in pb) delete (pb as { list?: unknown }).list;
-  }
-
-  // HTTP: persist the observed TLS certificate for the expiry view.
-  if (asset.connectorId === "http") {
-    const cert = result.raw.certificate as CertInput | undefined;
-    if (cert?.commonName) {
-      try {
-        await syncCertificates(asset.id, "tls", [cert]);
-        result = recordProjectionSuccess(result, "tls.certificate", checkNow);
-      } catch (error) {
-        console.error("[worker] tls cert sync failed", asset.id, (error as Error)?.message);
-        result = recordProjectionFailure(result, "tls.certificate", error, checkNow);
-      }
     }
   }
 
@@ -239,9 +152,6 @@ async function runCheck(assetId: string): Promise<void> {
   }
 }
 
-// Poll a mailcow server's rspamd history for new mail events and persist them.
-// The Redis cursor makes the first poll seed from "now" (no backlog burst); later
-// polls ingest only events newer than the cursor.
 async function runMailPoll(_assetId: string): Promise<void> {
   // Legacy queued jobs are acknowledged without collecting monitoring data.
 }

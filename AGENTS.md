@@ -256,5 +256,7 @@ reason while retaining resources, ownership and historical cost records.
 Kataster is FinOps. Do not restore maps, uptime panels, patch monitoring, mail
 event polling, incident lists or alarm delivery. `/sources` reports only inventory
 and financial synchronization. Legacy monitoring URLs redirect to FinOps pages.
-The worker schedules only `FINOPS_SOURCE_IDS`; historical monitoring data stays
+Only AWS and managed-host are registered in `FINOPS_SOURCE_IDS`. Reconcile and
+check queued jobs against that list even if a legacy row remains enabled. AWS
+object findings are separate from sync failures. Historical monitoring data stays
 readable in storage but is not collected or shown as product functionality.

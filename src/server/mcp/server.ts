@@ -1,6 +1,5 @@
-import { asc, eq, sql } from "drizzle-orm";
+import { and, asc, eq, sql } from "drizzle-orm";
 import * as v from "valibot";
-import { FINOPS_SOURCE_IDS } from "../../lib/finops-sources";
 import {
   applyOwnerSuggestions,
   loadMarginReport,
@@ -8,6 +7,7 @@ import {
   loadStatements,
 } from "../billing/service";
 import { requireConnector } from "../connectors/registry";
+import { enabledSource, supportedSource } from "../connectors/source-filter";
 import { periodOf } from "../costs/margin";
 import { db } from "../db";
 import { assets } from "../db/schema/assets";
@@ -76,7 +76,8 @@ const TOOLS: Tool[] = [
           lastStatus: assets.lastStatus,
           lastCheckedAt: assets.lastCheckedAt,
         })
-        .from(assets);
+        .from(assets)
+        .where(supportedSource);
     },
   },
   {
@@ -86,12 +87,8 @@ const TOOLS: Tool[] = [
     scope: "write",
     inputSchema: obj({}),
     async run() {
-      const rows = await db.select().from(assets);
-      const ids = rows
-        .filter(
-          (a) => a.enabled && (FINOPS_SOURCE_IDS as readonly string[]).includes(a.connectorId),
-        )
-        .map((a) => a.id);
+      const rows = await db.select({ id: assets.id }).from(assets).where(enabledSource);
+      const ids = rows.map((row) => row.id);
       for (const id of ids) await checksQueue.add("check", { assetId: id });
       return { queued: ids };
     },
@@ -107,7 +104,9 @@ const TOOLS: Tool[] = [
         v.strictObject({ id: v.string(), config: v.record(v.string(), v.unknown()) }),
         args,
       );
-      const row = await db.query.assets.findFirst({ where: eq(assets.id, input.id) });
+      const row = await db.query.assets.findFirst({
+        where: and(supportedSource, eq(assets.id, input.id)),
+      });
       if (!row) throw new Error("Datenquelle nicht gefunden");
       const config = v.parse(
         requireConnector(row.connectorId).configSchema,

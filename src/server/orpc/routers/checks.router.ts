@@ -1,8 +1,18 @@
+import { ORPCError } from "@orpc/server";
 import { and, desc, eq, gte, sql } from "drizzle-orm";
 import * as v from "valibot";
+import { supportedSource } from "../../connectors/source-filter";
 import { db } from "../../db";
-import { checkResultHourly, checkResults } from "../../db/schema/assets";
+import { assets, checkResultHourly, checkResults } from "../../db/schema/assets";
 import { authed } from "../base";
+
+async function requireSource(id: string) {
+  const [row] = await db
+    .select({ id: assets.id })
+    .from(assets)
+    .where(and(supportedSource, eq(assets.id, id)));
+  if (!row) throw new ORPCError("NOT_FOUND", { message: "Datenquelle nicht gefunden" });
+}
 
 export const checksRouter = {
   // Uptime over a window: the share of checks that were not "down". Degraded
@@ -15,6 +25,7 @@ export const checksRouter = {
       }),
     )
     .handler(async ({ input }) => {
+      await requireSource(input.assetId);
       const since = new Date(Date.now() - input.windowHours * 3_600_000);
       const bucketSince = new Date(since);
       bucketSince.setUTCMinutes(0, 0, 0);
@@ -63,6 +74,7 @@ export const checksRouter = {
       }),
     )
     .handler(async ({ input }) => {
+      await requireSource(input.assetId);
       const rows = await db
         .select()
         .from(checkResults)

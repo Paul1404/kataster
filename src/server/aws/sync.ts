@@ -11,8 +11,7 @@ interface Finding {
 
 /**
  * Drop registry findings (auto-renew off, transfer lock off, expiring) for domains
- * the operator marked decommissioned, and clear the resulting degraded status when
- * nothing real is left. Mutates the check result in place before it is persisted.
+ * the operator marked decommissioned. Collection failures are independent of these findings.
  */
 export async function suppressDecommissionedFindings(
   assetId: string,
@@ -41,10 +40,10 @@ export async function suppressDecommissionedFindings(
   const crit = kept.filter((f) => f.severity === "critical").length;
   const warn = kept.filter((f) => f.severity === "warning").length;
   result.raw.findingCounts = { critical: crit, warning: warn, info: kept.length - crit - warn };
-  // Only ever upgrade degraded -> up (a real service failure stays down/degraded).
-  const serviceFailed = kept.some((f) => typeof f.code === "string" && f.code.endsWith("_failed"));
-  if (result.status === "degraded" && crit === 0 && warn === 0 && !serviceFailed) {
-    result.status = "up";
+  if (Array.isArray(result.raw.metrics)) {
+    for (const metric of result.raw.metrics) {
+      if (metric?.key === "findings") metric.value = kept.length;
+    }
   }
 }
 

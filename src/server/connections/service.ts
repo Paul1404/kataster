@@ -1,7 +1,7 @@
 import { ORPCError } from "@orpc/server";
-import { eq } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import * as v from "valibot";
-import { isFinopsSource } from "../../lib/finops-sources";
+import { FINOPS_SOURCE_IDS, isFinopsSource } from "../../lib/finops-sources";
 import { requireConnector } from "../connectors/registry";
 import { decryptSecret, encryptSecret } from "../crypto/secrets";
 import { db } from "../db";
@@ -20,10 +20,12 @@ export interface MaskedConnection {
 }
 
 function requireSecretSchema(connectorId: string) {
+  if (!isFinopsSource(connectorId))
+    throw new ORPCError("NOT_FOUND", { message: "Unbekannte Datenquelle" });
   const connector = requireConnector(connectorId);
   if (!connector.secretSchema) {
     throw new ORPCError("VALIDATION_FAILED", {
-      message: `Connector "${connectorId}" does not use credentials`,
+      message: "Diese Datenquelle verwendet keine Zugangsdaten",
     });
   }
   return { connector, secretSchema: connector.secretSchema };
@@ -34,7 +36,7 @@ function parseSecrets(connectorId: string, input: Record<string, unknown>) {
   const result = v.safeParse(secretSchema, input);
   if (!result.success) {
     throw new ORPCError("VALIDATION_FAILED", {
-      message: `Invalid credentials: ${result.issues.map((i) => i.message).join(", ")}`,
+      message: "Ungültige Zugangsdaten",
     });
   }
   return result.output as Record<string, unknown>;
@@ -94,7 +96,7 @@ export async function updateConnection(input: {
   secrets?: Record<string, unknown>;
 }): Promise<MaskedConnection> {
   const [existing] = await db.select().from(connections).where(eq(connections.id, input.id));
-  if (!existing) {
+  if (!existing || !isFinopsSource(existing.connectorId)) {
     throw new ORPCError("NOT_FOUND", { message: "Verbindung nicht gefunden" });
   }
   const patch: Partial<typeof connections.$inferInsert> = {};
@@ -114,16 +116,21 @@ export async function deleteConnection(id: string): Promise<void> {
   const inUse = await db.select({ id: assets.id }).from(assets).where(eq(assets.connectionId, id));
   if (inUse.length > 0) {
     throw new ORPCError("CONFLICT", {
-      message: `Connection is used by ${inUse.length} asset(s). Reassign them first.`,
+      message: "Diese Verbindung wird noch verwendet.",
     });
   }
-  await db.delete(connections).where(eq(connections.id, id));
+  await db
+    .delete(connections)
+    .where(and(eq(connections.id, id), inArray(connections.connectorId, [...FINOPS_SOURCE_IDS])));
 }
 
 /** Load and decrypt a connection's secret. Server-only (worker + discover). */
-export async function loadConnectionSecret(id: string): Promise<Record<string, unknown>> {
+export async function loadConnectionSecret(
+  id: string,
+  connectorId: string,
+): Promise<Record<string, unknown>> {
   const [row] = await db.select().from(connections).where(eq(connections.id, id));
-  if (!row) {
+  if (!row || row.connectorId !== connectorId || !isFinopsSource(connectorId)) {
     throw new ORPCError("NOT_FOUND", { message: "Verbindung nicht gefunden" });
   }
   return decryptSecret(row.secret);

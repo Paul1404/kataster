@@ -199,6 +199,7 @@ async function collectDns(secrets: Secrets, config: AwsConfigOut, signal: AbortS
           if (config.checkDnssec) {
             const dnssec = await checkDnssec(client, id, name, signal);
             dnssecEnabled = dnssec.signing;
+            if (dnssecEnabled === null) errored += 1;
             analysis.findings.push(...dnssec.findings);
           }
         }
@@ -590,17 +591,19 @@ export const awsConnector = defineConnector({
     let attempted = 0;
     let errored = 0;
     let throttled = false;
+    let incompleteDnsReads = 0;
 
     async function run(
       name: string,
       enabled: boolean,
-      fn: () => Promise<{ block: unknown; findings: Finding[] }>,
+      fn: () => Promise<{ block: unknown; findings: Finding[]; errored: number }>,
     ) {
       if (!enabled) return;
       attempted += 1;
       try {
         const out = await fn();
         raw[name] = out.block;
+        incompleteDnsReads += out.errored;
         findings.push(...out.findings);
       } catch (error) {
         errored += 1;
@@ -633,11 +636,11 @@ export const awsConnector = defineConnector({
     const warningFindings = findings.filter((f) => f.severity === "warning").length;
     const infoFindings = findings.filter((f) => f.severity === "info").length;
 
-    // Total failure (all enabled services errored, e.g. bad credentials) is down,
-    // unless throttled. A partial failure or any finding degrades.
+    // Findings describe the imported objects. Only incomplete reads affect sync status.
     let status: CheckResult["status"];
-    if (attempted > 0 && errored === attempted) status = throttled ? "degraded" : "down";
-    else if (errored > 0 || criticalFindings > 0 || warningFindings > 0) status = "degraded";
+    if (attempted === 0) status = "unknown";
+    else if (errored === attempted) status = throttled ? "degraded" : "down";
+    else if (errored > 0 || incompleteDnsReads > 0) status = "degraded";
     else status = "up";
 
     const zoneCount = (raw.zones as { count?: number } | undefined)?.count ?? 0;
@@ -666,17 +669,16 @@ export const awsConnector = defineConnector({
     ];
 
     const parts: string[] = [];
-    if (config.pullDns) parts.push(`${zoneCount} Zonen`);
-    if (config.pullRegistry) parts.push(`${domainCount} Domains`);
-    if (config.pullWeb) parts.push(`${webCount} CDN`);
-    if (config.pullSes) parts.push(`${sesCount} SES`);
-    if (config.pullTenants) parts.push(`${tenantCount} Mandanten`);
-    if (config.pullCerts) parts.push(`${certCount} Zertifikate`);
-    const findingSummary =
-      findings.length > 0
-        ? ` · ${findings.length} ${findings.length === 1 ? "Befund" : "Befunde"}`
-        : "";
-    const message = `${parts.join(" · ")}${findingSummary}`;
+    if (raw.zones) parts.push(`${zoneCount} Zonen`);
+    if (raw.registry) parts.push(`${domainCount} Domains`);
+    if (raw.web) parts.push(`${webCount} CDN`);
+    if (raw.ses) parts.push(`${sesCount} SES`);
+    if (raw.tenants) parts.push(`${tenantCount} Mandanten`);
+    if (raw.certs) parts.push(`${certCount} Zertifikate`);
+    if (!attempted) parts.push("Kein AWS-Dienst abgefragt");
+    if (serviceErrors.length) parts.push(`Abruf fehlgeschlagen (${serviceErrors.join(", ")})`);
+    if (incompleteDnsReads) parts.push(`Unvollständige DNS-Abfragen (${incompleteDnsReads})`);
+    const message = parts.join(", ");
 
     return { status, latencyMs, message, raw };
   },

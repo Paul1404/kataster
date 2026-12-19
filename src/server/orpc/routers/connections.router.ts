@@ -1,5 +1,5 @@
 import { ORPCError } from "@orpc/server";
-import { asc, eq } from "drizzle-orm";
+import { and, asc, eq } from "drizzle-orm";
 import * as v from "valibot";
 import {
   createConnection,
@@ -22,8 +22,10 @@ export const connectionsRouter = {
   // radius rather than just credentials.
   get: authed.input(v.object({ id: v.string() })).handler(async ({ input }) => {
     const [row] = await db.select().from(connections).where(eq(connections.id, input.id)).limit(1);
-    if (!row) throw new ORPCError("NOT_FOUND", { message: "Verbindung nicht gefunden" });
-    const connector = getConnector(row.connectorId);
+    const connector = row && getConnector(row.connectorId);
+    if (!row || !connector)
+      throw new ORPCError("NOT_FOUND", { message: "Verbindung nicht gefunden" });
+
     const poweredAssets = await db
       .select({
         id: assets.id,
@@ -35,7 +37,7 @@ export const connectionsRouter = {
         lastCheckedAt: assets.lastCheckedAt,
       })
       .from(assets)
-      .where(eq(assets.connectionId, input.id))
+      .where(and(eq(assets.connectionId, input.id), eq(assets.connectorId, row.connectorId)))
       .orderBy(asc(assets.name));
     return {
       id: row.id,
@@ -59,7 +61,7 @@ export const connectionsRouter = {
     .handler(async ({ input }) => {
       const connection = await createConnection(input);
 
-      // Single-target connectors (Hetzner, Railway) map one connection to one
+      // Single-target connectors map one connection to one
       // asset -- create it now so adding the connection immediately starts
       // discovery, instead of leaving a connection with nothing to check.
       const connector = getConnector(input.connectorId);
