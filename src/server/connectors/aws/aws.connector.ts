@@ -2,9 +2,14 @@ import { ACMClient, ListCertificatesCommand } from "@aws-sdk/client-acm";
 import { CloudFrontClient, ListDistributionsCommand } from "@aws-sdk/client-cloudfront";
 import { CostExplorerClient, GetCostAndUsageCommand } from "@aws-sdk/client-cost-explorer";
 import { Route53Client } from "@aws-sdk/client-route-53";
-import { ListDomainsCommand, Route53DomainsClient } from "@aws-sdk/client-route-53-domains";
+import {
+  ListDomainsCommand,
+  Route53DomainsClient,
+  ViewBillingCommand,
+} from "@aws-sdk/client-route-53-domains";
 import { ListEmailIdentitiesCommand, ListTenantsCommand, SESv2Client } from "@aws-sdk/client-sesv2";
 import * as v from "valibot";
+import type { AwsMetering } from "../../costs/aws-model";
 import { defineConnector } from "../define";
 import type { CheckResult, DiscoveredAsset } from "../types";
 import {
@@ -75,7 +80,7 @@ const AwsConfig = v.object({
       v.boolean(),
       v.title("Cost Explorer (laufender Monat)"),
       v.description(
-        "AWS-Ausgaben des Monats einmal täglich in die Marge übernehmen (braucht ce:GetCostAndUsage)",
+        "Monatskosten täglich abrufen (ce:GetCostAndUsage). Für Domainabrechnungen zusätzlich route53domains:ViewBilling erlauben.",
       ),
     ),
     false,
@@ -480,70 +485,138 @@ async function collectCerts(secrets: Secrets, signal: AbortSignal, now: Date) {
   return { block: { count: list.length, list }, findings, errored: 0 };
 }
 
-// Pure: sum the UnblendedCost across Cost Explorer result periods into cents.
-export function parseCeTotal(
-  resultsByTime: { Total?: Record<string, { Amount?: string; Unit?: string }> }[] | undefined,
-): { amountCents: number; currency: string } {
-  let amount = 0;
-  let currency = "USD";
-  for (const r of resultsByTime ?? []) {
-    const cost = r.Total?.UnblendedCost;
-    if (!cost?.Amount) continue;
-    const n = Number.parseFloat(cost.Amount);
-    if (Number.isFinite(n)) amount += n;
-    if (cost.Unit) currency = cost.Unit;
+// Round once per aggregate. Individual charges can be fractions of a cent.
+function cents(amounts: string[]) {
+  const scale = Math.max(2, ...amounts.map((amount) => amount.split(".")[1]?.length ?? 0));
+  let sum = 0n;
+  for (const amount of amounts) {
+    const [whole, fraction = ""] = amount.split(".");
+    sum += BigInt(whole + fraction.padEnd(scale, "0"));
   }
-  return { amountCents: Math.round(amount * 100), currency };
+  const divisor = 10n ** BigInt(scale - 2);
+  const rounded = Number((sum + (sum < 0n ? -1n : 1n) * (divisor / 2n)) / divisor);
+  if (!Number.isSafeInteger(rounded)) throw new Error("Ungültige Kostensumme");
+  return rounded;
 }
 
-/**
- * Pure: sum UnblendedCost per AWS service across Cost Explorer result periods.
- * Grouping by SERVICE rides along on the same request, so this costs nothing
- * extra -- and Cost Explorer bills per request, so never make a second call just
- * to get the breakdown. Cents, keyed by the service name CE reports.
- */
-export function parseCeByService(
-  resultsByTime:
-    | { Groups?: { Keys?: string[]; Metrics?: Record<string, { Amount?: string }> }[] }[]
-    | undefined,
-): Record<string, number> {
-  const out: Record<string, number> = {};
-  for (const r of resultsByTime ?? []) {
-    for (const g of r.Groups ?? []) {
-      const service = g.Keys?.[0];
-      const n = Number.parseFloat(g.Metrics?.UnblendedCost?.Amount ?? "");
-      if (!service || !Number.isFinite(n)) continue;
-      out[service] = (out[service] ?? 0) + n * 100;
+function checkCursor(seen: Set<string>, cursor?: string) {
+  if (!cursor) return;
+  if (seen.has(cursor)) throw new Error("Wiederholte Seitennummer");
+  seen.add(cursor);
+}
+
+async function domainCharges(
+  secrets: Secrets,
+  signal: AbortSignal,
+  now: Date,
+  registry: RegistryOut[],
+) {
+  const client = new Route53DomainsClient({
+    region: "us-east-1",
+    credentials: credentials(secrets),
+  });
+  const start = new Date(Date.UTC(now.getUTCFullYear() - 1, now.getUTCMonth(), 1));
+  const expiry = new Map(registry.map((d) => [d.name, d.expiresAt]));
+  const rows: NonNullable<AwsMetering["domains"]> = [];
+  const seen = new Set<string>();
+  let marker: string | undefined;
+  do {
+    const page = await client.send(
+      new ViewBillingCommand({ Start: start, End: now, Marker: marker, MaxItems: 100 }),
+      { abortSignal: signal },
+    );
+    if (!page.BillingRecords) throw new Error("Domainabrechnungen fehlen");
+    for (const record of page.BillingRecords) {
+      const domain = record.DomainName?.replace(/\.$/, "").toLowerCase();
+      if (!domain || !record.Operation || !record.BillDate || !Number.isFinite(record.Price)) {
+        throw new Error("Unvollständige Domainabrechnung");
+      }
+      rows.push({
+        domain,
+        operation: record.Operation,
+        billedAt: record.BillDate.toISOString(),
+        usd: String(record.Price),
+        expiresAt: expiry.get(domain) ?? null,
+      });
     }
-  }
-  for (const k of Object.keys(out)) out[k] = Math.round(out[k]!);
-  return out;
+    marker = page.NextPageMarker;
+    checkCursor(seen, marker);
+  } while (marker);
+  return rows;
 }
 
-async function collectCost(secrets: Secrets, signal: AbortSignal, now: Date) {
+async function collectCost(
+  secrets: Secrets,
+  signal: AbortSignal,
+  now: Date,
+  registry: RegistryOut[],
+) {
   const client = new CostExplorerClient({ region: "us-east-1", credentials: credentials(secrets) });
-  const ym = (d: Date) => `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}`;
-  const start = `${ym(now)}-01`;
-  // Cost Explorer's End is exclusive, so use the first of next month.
+  const period = now.toISOString().slice(0, 7);
   const next = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1));
-  const out = await client.send(
-    new GetCostAndUsageCommand({
-      TimePeriod: { Start: start, End: `${ym(next)}-01` },
-      Granularity: "MONTHLY",
-      Metrics: ["UnblendedCost"],
-      GroupBy: [{ Type: "DIMENSION", Key: "SERVICE" }],
-    }),
-    { abortSignal: signal },
+  const metering: AwsMetering = {
+    period,
+    observedAt: now.toISOString(),
+    estimated: false,
+    usage: [],
+    domains: null,
+  };
+  const services = new Map<string, string[]>();
+  const seen = new Set<string>();
+  let token: string | undefined;
+  do {
+    const page = await client.send(
+      new GetCostAndUsageCommand({
+        TimePeriod: { Start: `${period}-01`, End: next.toISOString().slice(0, 10) },
+        Granularity: "MONTHLY",
+        Metrics: ["UnblendedCost"],
+        GroupBy: [
+          { Type: "DIMENSION", Key: "SERVICE" },
+          { Type: "DIMENSION", Key: "USAGE_TYPE" },
+        ],
+        NextPageToken: token,
+      }),
+      { abortSignal: signal },
+    );
+    if (!page.ResultsByTime?.length) throw new Error("Kostenzeitraum fehlt");
+    for (const result of page.ResultsByTime) {
+      if (!result.Groups) throw new Error("Kostengruppen fehlen");
+      metering.estimated ||= result.Estimated ?? true;
+      for (const group of result.Groups) {
+        const [service, usageType] = group.Keys ?? [];
+        const cost = group.Metrics?.UnblendedCost;
+        const usd = cost?.Amount;
+        // Taxes and credits can have an empty usage type.
+        if (
+          !service ||
+          typeof usageType !== "string" ||
+          cost?.Unit !== "USD" ||
+          !usd ||
+          !/^-?\d+(?:\.\d+)?$/.test(usd)
+        ) {
+          throw new Error("Ungültige Kostengruppe");
+        }
+        metering.usage.push({ service, usageType, usd });
+        const amounts = services.get(service) ?? [];
+        amounts.push(usd);
+        services.set(service, amounts);
+      }
+    }
+    token = page.NextPageToken;
+    checkCursor(seen, token);
+  } while (token);
+  const amountCents = cents(metering.usage.map((row) => row.usd));
+  const byService = Object.fromEntries(
+    [...services].map(([name, amounts]) => [name, cents(amounts)]),
   );
-  const { amountCents: totalCents, currency } = parseCeTotal(out.ResultsByTime);
-  const byService = parseCeByService(out.ResultsByTime);
-  // With GroupBy set, Cost Explorer leaves ResultsByTime[].Total empty and reports
-  // everything under Groups, so the grouped sum is the real total. Keep the
-  // ungrouped Total as a fallback in case that ever changes back.
-  const groupedCents = Object.values(byService).reduce((a, b) => a + b, 0);
-  const amountCents = groupedCents > 0 ? groupedCents : totalCents;
+  try {
+    metering.domains = await domainCharges(secrets, signal, now, registry);
+  } catch {
+    signal.throwIfAborted();
+    // Discard partial registrar pages without losing the complete account total.
+  }
   return {
-    block: { amountCents, currency, period: ym(now), byService },
+    block: { amountCents, currency: "USD", period, byService, metering },
     findings: [] as Finding[],
     errored: 0,
   };
@@ -609,7 +682,8 @@ export const awsConnector = defineConnector({
         errored += 1;
         if (isThrottle(error)) throttled = true;
         serviceErrors.push(name);
-        const msg = error instanceof Error ? error.message : "Anfrage fehlgeschlagen";
+        const msg =
+          name !== "cost" && error instanceof Error ? error.message : "Anfrage fehlgeschlagen";
         findings.push({
           severity: "critical",
           code: `${name}_failed`,
@@ -627,7 +701,14 @@ export const awsConnector = defineConnector({
       collectTenants(secrets, config.sesRegion, ctx.signal),
     );
     await run("certs", config.pullCerts, () => collectCerts(secrets, ctx.signal, ctx.now));
-    await run("cost", config.pullCost, () => collectCost(secrets, ctx.signal, ctx.now));
+    await run("cost", config.pullCost, () =>
+      collectCost(
+        secrets,
+        ctx.signal,
+        ctx.now,
+        (raw.registry as { list: RegistryOut[] } | undefined)?.list ?? [],
+      ),
+    );
 
     const latencyMs = Math.round(performance.now() - start);
     const criticalFindings = findings.filter(
