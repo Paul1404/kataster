@@ -4,7 +4,7 @@ import * as v from "valibot";
 import { isCustomerResource } from "../../../lib/customer-scope";
 import { enabledSource } from "../../connectors/source-filter";
 import { resourceCostMap } from "../../costs/billing";
-import { periodOf } from "../../costs/margin";
+import { effectiveAllocations, periodOf } from "../../costs/margin";
 import { db } from "../../db";
 import { assets } from "../../db/schema/assets";
 import { costAllocations, providerCosts } from "../../db/schema/costs";
@@ -82,11 +82,15 @@ export const resourcesRouter = {
         .orderBy(asc(resources.type), asc(resources.name)),
       db.select().from(costAllocations).where(eq(costAllocations.period, period)),
       db
-        .select({ id: providerCosts.id, amountCents: providerCosts.amountCents })
+        .select({
+          id: providerCosts.id,
+          provider: providerCosts.provider,
+          amountCents: providerCosts.amountCents,
+        })
         .from(providerCosts)
         .where(eq(providerCosts.period, period)),
     ]);
-    const cost = resourceCostMap(allocRows, poolRows);
+    const cost = resourceCostMap(effectiveAllocations(period, allocRows, poolRows), poolRows);
     const nameById = new Map(rows.map((r) => [r.id, r.name]));
     return {
       period,

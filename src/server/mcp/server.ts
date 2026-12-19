@@ -1,4 +1,4 @@
-import { and, asc, eq, sql } from "drizzle-orm";
+import { and, asc, eq, not, sql } from "drizzle-orm";
 import * as v from "valibot";
 import { isCustomerResource } from "../../lib/customer-scope";
 import {
@@ -9,6 +9,7 @@ import {
 } from "../billing/service";
 import { requireConnector } from "../connectors/registry";
 import { enabledSource, supportedSource } from "../connectors/source-filter";
+import { isBackupEstimate } from "../costs/backblaze";
 import { CLUSTER_LABEL } from "../costs/contabo";
 import { periodOf } from "../costs/margin";
 import { db } from "../db";
@@ -522,13 +523,16 @@ const TOOLS: Tool[] = [
       };
       if (provider === "contabo" && label === CLUSTER_LABEL)
         throw new Error("Cluster costs are managed separately");
-      await db
+      const [saved] = await db
         .insert(providerCosts)
         .values({ provider, period, label, amountCents, source: "fixed" })
         .onConflictDoUpdate({
           target: [providerCosts.provider, providerCosts.period, providerCosts.label],
+          setWhere: not(isBackupEstimate),
           set: { amountCents },
-        });
+        })
+        .returning({ id: providerCosts.id });
+      if (!saved) throw new Error("B2 estimates are managed by inventory");
       return { ok: true };
     },
   },

@@ -341,7 +341,13 @@ function PoolRow({
     >
       <span className="min-w-0 flex-1 wrap-anywhere">{pool.displayLabel}</span>
       <span className="order-last w-full text-xs text-muted-foreground lg:order-none lg:w-auto">
-        {pool.managed ? (pool.source === "fixed" ? "Monatsplan, " : "Abgleich, ") : "Manuell, "}
+        {pool.estimated
+          ? "Inventarschätzung, "
+          : pool.managed
+            ? pool.source === "fixed"
+              ? "Monatsplan, "
+              : "Abgleich, "
+            : "Manuell, "}
         {allocationHint(pool.allocationCount)}
       </span>
       <span className="w-20 shrink-0 text-right tabular-nums text-muted-foreground">

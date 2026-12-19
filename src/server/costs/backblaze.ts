@@ -1,10 +1,13 @@
-import { and, desc, eq, lte } from "drizzle-orm";
+import { and, desc, eq, lte, sql } from "drizzle-orm";
 import type { db } from "../db";
 import { providerCosts } from "../db/schema/costs";
 import { resources } from "../db/schema/resources";
 import { periodOf } from "./margin";
 
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
+
+// Also guard the conflict path when an inventory report races a manual edit.
+export const isBackupEstimate = sql<boolean>`(${providerCosts.provider} = 'backblaze' and ${providerCosts.metadata} @> '{"estimated":true}'::jsonb)`;
 
 export function backupLabel(hostname: string) {
   return `Backblaze B2 ${hostname} (Speicherschätzung)`;

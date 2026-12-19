@@ -3,7 +3,7 @@ import { and, asc, eq, getTableColumns, inArray, sql } from "drizzle-orm";
 import * as v from "valibot";
 import { enabledSource, supportedSource } from "../../connectors/source-filter";
 import { resolveCharges } from "../../costs/billing";
-import { periodOf, resolveAllocationsCents } from "../../costs/margin";
+import { effectiveAllocations, periodOf, resolveAllocationsCents } from "../../costs/margin";
 import { db } from "../../db";
 import { assets } from "../../db/schema/assets";
 import {
@@ -120,7 +120,7 @@ export const customersRouter = {
     if (!customer) throw new ORPCError("NOT_FOUND", { message: "Kunde nicht gefunden" });
 
     const period = periodOf(new Date());
-    const [owned, ownedAssets, contacts, allocRows, poolRows, positionRows, adjustmentRows] =
+    const [owned, ownedAssets, contacts, stored, poolRows, positionRows, adjustmentRows] =
       await Promise.all([
         db
           .select({
@@ -171,6 +171,7 @@ export const customersRouter = {
     // Cost = sum of allocations landing on this customer's resources (same
     // resolution the margin rollup uses); charge = the period's set price.
     const ownedIds = new Set(owned.map((r) => r.id));
+    const allocRows = effectiveAllocations(period, stored, poolRows);
     const resolved = resolveAllocationsCents(allocRows, poolRows);
     const costCents = allocRows.reduce(
       (s, a, i) => s + (ownedIds.has(a.resourceId) ? resolved[i]! : 0),

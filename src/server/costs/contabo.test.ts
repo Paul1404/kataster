@@ -8,6 +8,8 @@ import { customers } from "../db/schema/customers";
 import { resourceHistory, resources } from "../db/schema/resources";
 import { ingestHostSnapshot } from "../host-inventory/service";
 import { costsRouter } from "../orpc/routers/costs.router";
+import { customersRouter } from "../orpc/routers/customers.router";
+import { resourcesRouter } from "../orpc/routers/resources.router";
 import { pruneStaleCIs } from "../resources/ci";
 import { assignOwnerWithHistory } from "../resources/history";
 import { refreshAutoAllocations } from "./auto-allocate";
@@ -120,7 +122,17 @@ it.skipIf(!process.env.KATASTER_TEST_SOCKET)(
       expect(await call(costsRouter.pools.list, { period }, { context })).toMatchObject([
         { allocationCount: 0, breakdown: { vps: 901, network: 100, storage: 102 } },
       ]);
+      const customerCost = async () =>
+        (await call(customersRouter.get, { id: "owner" }, { context })).costCents;
+      const inventoryCost = async () =>
+        (await call(resourcesRouter.explore, undefined, { context })).rows.find(
+          (r) => r.id === workload!.id,
+        )?.costCents;
+      expect(await customerCost()).toBe(0);
+      expect(await inventoryCost()).toBe(0);
       await call(costsRouter.allocations.upsert, share, { context });
+      expect(await customerCost()).toBe(276);
+      expect(await inventoryCost()).toBe(276);
       await db.insert(resources).values({
         id: "second",
         provider: "stalwart",
@@ -223,6 +235,20 @@ it.skipIf(!process.env.KATASTER_TEST_SOCKET)(
         unallocatedCostCents: 1303,
         totalChargeCents: 0,
       });
+      const estimate = (
+        await call(costsRouter.pools.list, { period: "2030-04" }, { context })
+      ).find((p) => p.provider === "backblaze")!;
+      expect(estimate).toMatchObject({ managed: true, estimated: true, amountCents: 203 });
+      await expect(
+        call(costsRouter.pools.remove, { id: estimate.id }, { context }),
+      ).rejects.toMatchObject({ code: "BAD_REQUEST" });
+      await expect(
+        call(
+          costsRouter.pools.upsert,
+          { provider: "backblaze", period: "2030-04", label: estimate.label, amountCents: 0 },
+          { context },
+        ),
+      ).rejects.toMatchObject({ code: "BAD_REQUEST" });
       const backupPools = () =>
         db
           .select()

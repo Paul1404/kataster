@@ -1,9 +1,10 @@
 import { ORPCError } from "@orpc/server";
-import { and, asc, eq, ne, sql } from "drizzle-orm";
+import { and, asc, eq, ne, not, sql } from "drizzle-orm";
 import * as v from "valibot";
 import { isCustomerResource } from "../../../lib/customer-scope";
 import { loadMarginReport } from "../../billing/service";
 import { refreshAllocationsInTx } from "../../costs/auto-allocate";
+import { isBackupEstimate } from "../../costs/backblaze";
 import {
   activeHosts,
   CLUSTER_LABEL,
@@ -80,6 +81,7 @@ export const costsRouter = {
             period: providerCosts.period,
             label: providerCosts.label,
             source: providerCosts.source,
+            estimated: isBackupEstimate,
             amountCents: providerCosts.amountCents,
             currency: providerCosts.currency,
             resourceId: providerCosts.resourceId,
@@ -118,7 +120,9 @@ export const costsRouter = {
           // only lasts until the next sync, so the UI offers delete for manual
           // pools only and the server refuses the rest.
           managed:
-            r.source === "metered" || (r.provider === "contabo" && r.label === CLUSTER_LABEL),
+            r.estimated ||
+            r.source === "metered" ||
+            (r.provider === "contabo" && r.label === CLUSTER_LABEL),
         }));
       }),
     upsert: authed
@@ -149,6 +153,7 @@ export const costsRouter = {
           })
           .onConflictDoUpdate({
             target: [providerCosts.provider, providerCosts.period, providerCosts.label],
+            setWhere: not(isBackupEstimate),
             set: {
               amountCents: input.amountCents,
               source: input.source ?? "fixed",
@@ -156,7 +161,11 @@ export const costsRouter = {
             },
           })
           .returning();
-        return row!;
+        if (!row)
+          throw new ORPCError("BAD_REQUEST", {
+            message: "Die B2-Schätzung wird über das Inventar verwaltet.",
+          });
+        return row;
       }),
     remove: authed.input(v.object({ id: v.string() })).handler(async ({ input }) => {
       const [pool] = await db
@@ -177,7 +186,14 @@ export const costsRouter = {
           message: "Dieser Pool kommt aus einem Anbieter-Abgleich und lässt sich nicht löschen.",
         });
       }
-      await db.delete(providerCosts).where(eq(providerCosts.id, input.id));
+      const [deleted] = await db
+        .delete(providerCosts)
+        .where(and(eq(providerCosts.id, input.id), not(isBackupEstimate)))
+        .returning({ id: providerCosts.id });
+      if (!deleted)
+        throw new ORPCError("BAD_REQUEST", {
+          message: "Die B2-Schätzung wird über das Inventar verwaltet.",
+        });
       return { ok: true };
     }),
   },
