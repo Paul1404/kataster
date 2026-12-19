@@ -108,6 +108,7 @@ export function buildAwsReport(
   let extra = 0n;
   for (const { kind, completed, partial } of meters.values()) {
     const bookedToday = partial * observed;
+    // biome-ignore lint/complexity/useMathMinMax: Math.min cannot compare BigInt values.
     const covered = bookedToday < completed ? bookedToday : completed;
     const additional = remaining > 0n ? completed * remaining - covered : 0n;
     extra += additional;

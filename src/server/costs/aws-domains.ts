@@ -53,15 +53,17 @@ function coverageEnds(bills: Bill[]) {
   });
 }
 
-export function domainShares(metering: AwsMetering): Pick<AwsReport, "domains" | "warnings"> {
+export function domainShares(
+  metering: AwsMetering,
+  prior: AwsReport["domains"] = [],
+): Pick<AwsReport, "domains" | "warnings"> {
   const domains: AwsReport["domains"] = [];
   const warnings = new Set<string>();
-  if (!metering.domains)
-    return { domains, warnings: ["Die Abrechnungsdaten für AWS-Domains fehlen."] };
+  if (!metering.domains) warnings.add("Die Abrechnungsdaten für AWS-Domains fehlen.");
 
   const current = month(metering.period);
   const unique = new Map<string, Bill>();
-  for (const bill of metering.domains) {
+  for (const bill of metering.domains ?? []) {
     const domain = bill.domain.toLowerCase().replace(/\.$/, "");
     const time = Date.parse(bill.billedAt);
     const price = Number(bill.usd);
@@ -125,6 +127,28 @@ export function domainShares(metering: AwsMetering): Pick<AwsReport, "domains" |
       amountCents,
       estimated: months !== 1,
       shareCents,
+    });
+  }
+  // A multi-year term can outlive the registrar query window. Carry the original
+  // EUR amount so a later exchange-rate change cannot alter the remaining cents.
+  for (const term of prior) {
+    const offset = current - month(term.startPeriod);
+    if (term.months < 12 || offset < 0 || offset >= term.months) continue;
+    if (metering.domains && month(term.billedAt) >= current - 14) continue;
+    if (
+      domains.some(
+        (d) =>
+          d.domain === term.domain &&
+          d.operation === term.operation &&
+          d.billedAt === term.billedAt,
+      )
+    )
+      continue;
+    domains.push({
+      ...term,
+      shareCents:
+        Math.floor(term.amountCents / term.months) +
+        Number(offset < term.amountCents % term.months),
     });
   }
   return { domains, warnings: [...warnings] };

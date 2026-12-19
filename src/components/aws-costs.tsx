@@ -90,7 +90,13 @@ export function AwsCosts({
       report.actualCents,
       `${formatDecimal(Number(report.actualUsd), 2)} USD laut Cost Explorer`,
     ],
-    ["Betriebskosten", report.operatingCents, "Voller Monat mit anteiligen Domainkosten"],
+    [
+      "Betriebskosten",
+      report.operatingCents,
+      report.forecastCents === null
+        ? "Bisheriger Verbrauch mit anteiligen Domainkosten"
+        : "Voller Monat mit anteiligen Domainkosten",
+    ],
     [
       "Ausgaben bis Monatsende",
       report.forecastCents,
@@ -160,7 +166,7 @@ export function AwsCosts({
             {(
               [
                 ["Ausgewählte bisherige Ausgaben", expenses],
-                ["Betriebskosten für den vollen Monat", operating],
+                ["Zusammensetzung der Betriebskosten", operating],
               ] as const
             ).map(([title, rows]) => (
               <div key={title}>

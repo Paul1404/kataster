@@ -64,7 +64,7 @@ function DashboardPage() {
               label="Betriebskosten"
               value={data ? formatEuro(data.money.costCents) : null}
               hint={
-                data?.money.awsReport
+                data?.money.awsReport?.forecastCents != null
                   ? "AWS auf den vollen Monat umgelegt."
                   : "Erfasste Kosten inklusive Schätzungen."
               }

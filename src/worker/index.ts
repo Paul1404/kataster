@@ -57,11 +57,17 @@ async function runCheck(assetId: string): Promise<void> {
     : {};
 
   const checkNow = new Date();
+  let reconcilePreviousCost = false;
   if (asset.connectorId === "aws" && config.pullCost) {
     // AWS Cost Explorer is billed per API call. Refresh cost data once a day.
     let pullCost = false;
     try {
-      pullCost = await shouldRefreshAwsCost(checkNow);
+      if (await shouldRefreshAwsCost(checkNow)) {
+        reconcilePreviousCost = await needsAwsClose(checkNow);
+        // Keep concurrent refreshes and failed imports from repeating paid calls.
+        const key = `kataster:aws-usage:${periodOf(checkNow)}`;
+        pullCost = (await redisConnection.set(key, "1", "EX", 86400, "NX")) === "OK";
+      }
     } catch (error) {
       // Fail closed: a database read problem must never turn into paid API spam.
       console.error("[worker] AWS cost refresh gate failed", (error as Error)?.message);
@@ -69,7 +75,6 @@ async function runCheck(assetId: string): Promise<void> {
     config = {
       ...config,
       pullCost,
-      reconcilePreviousCost: pullCost && (await needsAwsClose(checkNow)),
     };
   }
 
@@ -81,6 +86,7 @@ async function runCheck(assetId: string): Promise<void> {
     result = await connector.check(asset.target, config, secrets, {
       signal: controller.signal,
       now: checkNow,
+      reconcilePreviousCost,
     });
   } catch (error) {
     result = {

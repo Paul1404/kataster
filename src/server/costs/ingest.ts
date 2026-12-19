@@ -126,7 +126,18 @@ async function saveAwsPeriod(
     );
     // Reuse the month's zone inventory when closing it, never today's topology.
     const knownZones = zones ?? (account?.metadata.awsZones as DnsZoneShape[] | undefined);
-    const coverage = domainShares(metering);
+    const prior = priorPeriod(period);
+    const priorRows = await tx
+      .select()
+      .from(providerCosts)
+      .where(
+        and(
+          eq(providerCosts.period, prior),
+          eq(providerCosts.provider, "aws"),
+          eq(providerCosts.label, AWS_COST_LABEL),
+        ),
+      );
+    const coverage = domainShares(metering, readAwsReport(prior, priorRows)?.domains);
     if (!zones && !closing)
       coverage.warnings.push(
         knownZones
@@ -140,6 +151,13 @@ async function saveAwsPeriod(
       );
     }
     const report = buildAwsReport(metering, coverage);
+    const billed = report.domains
+      .filter((d) => d.billedAt.startsWith(period))
+      .reduce((sum, d) => sum + d.amountCents, 0);
+    if (Math.abs(billed - report.registrarCents) > 1)
+      report.warnings.push(
+        "Die Domainbuchungen weichen vom Registrar-Betrag in Cost Explorer ab. Für die bisherigen Ausgaben gilt Cost Explorer.",
+      );
     const amounts = new Map<string, number>();
     for (const { zone, cents } of splitDnsCost({
       zones: knownZones ?? [],

@@ -75,7 +75,6 @@ const AwsConfig = v.object({
     ),
     true,
   ),
-  reconcilePreviousCost: v.optional(v.pipe(v.boolean(), v.title("Vormonat abgleichen")), false),
   pullCost: v.optional(
     v.pipe(
       v.boolean(),
@@ -736,7 +735,7 @@ export const awsConnector = defineConnector({
         secrets,
         ctx.signal,
         ctx.now,
-        config.reconcilePreviousCost,
+        ctx.reconcilePreviousCost ?? false,
         (raw.registry as { list: RegistryOut[] } | undefined)?.list ?? [],
       ),
     );

@@ -708,8 +708,8 @@ function StatementsSection({
         <div>
           <h2 className="text-sm font-medium">Abrechnung je Kunde ({formatPeriod(period)})</h2>
           <p className="text-xs text-muted-foreground">
-            Die Marge berücksichtigt die Betriebskosten des vollen Monats mit anteiligen
-            Domainkosten. Für die Abrechnung gelten Vertragspositionen und einmalige Anpassungen.
+            Die Marge berücksichtigt die Betriebskosten mit anteiligen Domainkosten. Für die
+            Abrechnung gelten Vertragspositionen und einmalige Anpassungen.
           </p>
         </div>
         <Button

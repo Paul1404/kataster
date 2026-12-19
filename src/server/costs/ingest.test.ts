@@ -10,6 +10,7 @@ import {
   AWS_COST_REFRESH_INTERVAL_MS,
   ingestAwsCost,
   isAwsCostRefreshDue,
+  needsAwsClose,
   shouldRefreshAwsCost,
   splitDnsCost,
 } from "./ingest";
@@ -164,6 +165,35 @@ it.skipIf(!process.env.KATASTER_AWS_TEST_SOCKET)(
       expect((await read()).slice(0, 2).map((p) => p.amountCents)).toEqual(
         pools.map((p) => p.amountCents),
       );
+      const next = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 4));
+      expect(await needsAwsClose(next)).toBe(true);
+      const closed = {
+        ...metering,
+        observedAt: next.toISOString(),
+        estimated: false,
+        usage: [
+          ...metering.usage,
+          { service: "Amazon Registrar", usageType: "Route53-Domains", usd: "7" },
+        ],
+      };
+      const later = {
+        ...metering,
+        period: periodOf(next),
+        observedAt: next.toISOString(),
+        domains: [],
+      };
+      await ingestAwsCost({
+        cost: { metering: later, previousMetering: closed },
+        zones: { list: [] },
+      });
+      expect(await needsAwsClose(next)).toBe(false);
+      const closingReport = (await loadMarginReport(period)).awsReport!;
+      expect(closingReport.actualCents).toBe(report.actualCents + 644);
+      expect(closingReport.estimated).toBe(false);
+      expect((await loadMarginReport(later.period)).awsReport?.actualCents).toBe(
+        report.actualCents,
+      );
+      expect((await read()).find((p) => p.id === pools[1]!.id)?.amountCents).toBeGreaterThan(0);
       await db.delete(costAllocations).where(eq(costAllocations.providerCostId, "acct"));
       expect((await loadReadiness()).uncoveredPools.map((p) => p.label)).toEqual([
         "Route 53 extra.test",

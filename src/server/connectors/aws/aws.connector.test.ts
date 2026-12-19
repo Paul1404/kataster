@@ -289,7 +289,10 @@ describe("awsConnector", () => {
 });
 
 describe("AWS billing", () => {
-  const check = (options = {}, now = ctx.now) =>
+  const check = (
+    options: { reconcilePreviousCost?: boolean; pullCost?: boolean; pullRegistry?: boolean } = {},
+    now = ctx.now,
+  ) =>
     awsConnector.check(
       "*",
       cfg({
@@ -302,7 +305,7 @@ describe("AWS billing", () => {
         ...options,
       }),
       secrets,
-      { ...ctx, now },
+      { ...ctx, now, reconcilePreviousCost: options.reconcilePreviousCost },
     );
   const group = (service: string, usageType: string, Amount: string) => ({
     Keys: [service, usageType],

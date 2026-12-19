@@ -528,11 +528,11 @@ const TOOLS: Tool[] = [
         .values({ provider, period, label, amountCents, source: "fixed" })
         .onConflictDoUpdate({
           target: [providerCosts.provider, providerCosts.period, providerCosts.label],
-          setWhere: not(isBackupEstimate),
+          setWhere: and(not(isBackupEstimate), eq(providerCosts.source, "fixed")),
           set: { amountCents },
         })
         .returning({ id: providerCosts.id });
-      if (!saved) throw new Error("B2 estimates are managed by inventory");
+      if (!saved) throw new Error("Provider-managed costs cannot be overwritten");
       return { ok: true };
     },
   },

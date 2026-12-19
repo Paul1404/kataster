@@ -153,7 +153,7 @@ export const costsRouter = {
           })
           .onConflictDoUpdate({
             target: [providerCosts.provider, providerCosts.period, providerCosts.label],
-            setWhere: not(isBackupEstimate),
+            setWhere: and(not(isBackupEstimate), eq(providerCosts.source, "fixed")),
             set: {
               amountCents: input.amountCents,
               source: input.source ?? "fixed",
@@ -163,7 +163,7 @@ export const costsRouter = {
           .returning();
         if (!row)
           throw new ORPCError("BAD_REQUEST", {
-            message: "Die B2-Schätzung wird über das Inventar verwaltet.",
+            message: "Automatisch erfasste Kosten können nicht manuell überschrieben werden.",
           });
         return row;
       }),

@@ -116,7 +116,7 @@ function CostsPage() {
                 label="Betriebskosten"
                 cents={poolTotalCents}
                 hint={
-                  summary.awsReport
+                  summary.awsReport?.forecastCents != null
                     ? "Alle Anbieter mit AWS für den vollen Monat."
                     : "Erfasste Anbieterbeträge inklusive Schätzungen."
                 }

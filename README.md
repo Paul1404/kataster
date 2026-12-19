@@ -130,3 +130,22 @@ The current host exporter reconciles Stalwart mailboxes, rootless GitOps
 containers, Contabo costs and the B2 backup inventory. See
 [host inventory](docs/host-inventory.md). Maps, uptime views, patch alerts and
 monitoring notifications are retired. Historical records remain recoverable.
+
+## AWS billing
+
+Enable Cost Explorer and grant the connector `ce:GetCostAndUsage` for daily
+spend. The optional [CloudFormation template](infrastructure/aws-registrar-billing.json)
+grants an existing IAM user only `route53domains:ViewBilling`. Supply its user
+name as `ConnectorUser`. Registry inventory provides domain expiry dates.
+
+The Costs page shows provisional AWS expenditure, a full-month operating
+estimate for margins, and a cash forecast. All use the configured USD to EUR
+rate. The forecast needs three completed UTC days. It projects usage while
+keeping booked registrar fees, credits and upfront charges in the cash total.
+The operating estimate spreads registrations, transfers and renewals over
+inferred coverage months. AWS billing records omit the purchased term, so
+coverage is marked as estimated. Tax is estimated at the observed account
+rate and remains shared overhead. DNS charges are divided across hosted
+zones. Private and unmatched shares stay with the account, as do health
+checks and KMS. Changing a cost estimate never changes contract prices or
+issued invoices.

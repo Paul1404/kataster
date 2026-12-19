@@ -88,3 +88,20 @@ it("distinguishes missing, empty and malformed billing detail", () => {
   expect(report("2026-12", [])).toEqual({ domains: [], warnings: [] });
   expect(report("2026-12", [{ ...renewal, usd: "invalid" }]).warnings).toHaveLength(1);
 });
+
+it("retains multi-year coverage beyond the registrar lookback without double counting", () => {
+  const bill = { ...renewal, operation: "REGISTER_DOMAIN", expiresAt: "2028-12-10T00:00:00Z" };
+  const prior = report("2028-02", [bill]).domains;
+  const carried = domainShares(
+    {
+      period: "2028-03",
+      observedAt: "2028-03-10T00:00:00Z",
+      estimated: true,
+      usage: [],
+      domains: [],
+    },
+    prior,
+  );
+  expect(carried.domains).toEqual(report("2028-03", [bill]).domains);
+  expect(carried.domains).toHaveLength(1);
+});
