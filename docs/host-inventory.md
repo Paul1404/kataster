@@ -87,3 +87,13 @@ Einzelpools müssen vorher geklärt werden. Nach manuellen Anteilen verteilt
 Kataster den Rest gleichmäßig auf aktive Container und Postfächer des logischen
 Hosts. Für diese Objekte liegen keine vergleichbaren Verbrauchswerte vor.
 Anteile ohne Eigentümer zählen zum Eigenaufwand.
+
+### Wiederkehrende B2-Schätzung
+
+Für das aktive Backup gilt nur der zugehörige EUR-Pool mit dem von
+`backupLabel` erzeugten Namen und `metadata.estimated: true`. Bei
+`metadata.recurring: true` übernimmt der erste Inventarbericht im neuen Monat
+den letzten Schätzwert, sofern der Exporter keinen Preis liefert. Ein neuer
+Exporterpreis ersetzt die Schätzung und beendet die Fortschreibung.
+Abrechnungszeitraum und Umrechnungskurs der Ausgangsschätzung bleiben in
+den Metadaten. Eine Schätzung belegt keine Zahlung.

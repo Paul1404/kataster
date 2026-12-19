@@ -1,6 +1,7 @@
 import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 import { persistCheckResult } from "../checks/persist";
 import { refreshAutoAllocations } from "../costs/auto-allocate";
+import { backupLabel, carryBackupEstimate } from "../costs/backblaze";
 import { carryPlan, lockPeriod, members } from "../costs/contabo";
 import { periodOf } from "../costs/margin";
 import { db } from "../db";
@@ -107,7 +108,11 @@ export async function ingestHostSnapshot(input: unknown, actor: string) {
     await lockPeriod(tx, period);
     const plan = await carryPlan(tx, period);
     const covered = plan != null && members(plan).includes(hostId);
-    const summary = summarizeHost(snapshot, new Date(), covered);
+    const estimate =
+      snapshot.backup && snapshot.backupMonthlyCents == null
+        ? await carryBackupEstimate(tx, snapshot.hostname, period)
+        : null;
+    const summary = summarizeHost(snapshot, new Date(), covered, !!estimate);
     const hostOwner = all.find((r) => r.id === hostId)?.ownerCustomerId ?? null;
     await tx
       .insert(resourceSources)
@@ -259,12 +264,7 @@ export async function ingestHostSnapshot(input: unknown, actor: string) {
         hostId,
         `Contabo ${snapshot.hostname}`,
       ],
-      [
-        "backblaze",
-        snapshot.backupMonthlyCents,
-        backupId,
-        `Backblaze B2 ${snapshot.hostname} (Speicherschätzung)`,
-      ],
+      ["backblaze", snapshot.backupMonthlyCents, backupId, backupLabel(snapshot.hostname)],
     ] as const) {
       if (amountCents == null || resourceId == null) continue;
       await tx

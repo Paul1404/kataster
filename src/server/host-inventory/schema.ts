@@ -59,11 +59,16 @@ export function parseHostSnapshot(input: unknown, now = new Date()): HostSnapsho
   return snapshot;
 }
 
-export function summarizeHost(snapshot: HostSnapshot, now = new Date(), covered = false) {
+export function summarizeHost(
+  snapshot: HostSnapshot,
+  now = new Date(),
+  covered = false,
+  backupCovered = false,
+) {
   const stale = now.getTime() - Date.parse(snapshot.observedAt) > 2_700_000;
   const missingCosts =
     (!covered && snapshot.hostMonthlyCents == null) ||
-    (snapshot.backup != null && snapshot.backupMonthlyCents == null);
+    (snapshot.backup != null && !backupCovered && snapshot.backupMonthlyCents == null);
   return {
     status: stale ? ("unknown" as const) : missingCosts ? ("degraded" as const) : ("up" as const),
     latencyMs: null,
