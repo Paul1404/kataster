@@ -128,10 +128,10 @@ describe("rollupMargin", () => {
     expect(svu.costCents).toBe(1500);
     expect(svu.marginCents).toBe(-500); // 1000 - 1500, a loss
 
-    expect(summary.unallocatedCostCents).toBe(3000);
-    expect(summary.totalCostCents).toBe(6000);
+    expect(summary.unallocatedCostCents).toBe(4500);
+    expect(summary.totalCostCents).toBe(7500);
     expect(summary.totalChargeCents).toBe(5000);
-    expect(summary.totalMarginCents).toBe(-1000);
+    expect(summary.totalMarginCents).toBe(-2500);
   });
 });
 

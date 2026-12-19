@@ -2,7 +2,8 @@ import { and, eq, inArray, sql } from "drizzle-orm";
 import { db } from "../db";
 import { costAllocations, providerCosts } from "../db/schema/costs";
 import { resources } from "../db/schema/resources";
-import { CLUSTER_LABEL, carryPlan } from "./contabo";
+import { carryPlan } from "./contabo";
+import { isPlatformPool } from "./margin";
 
 // Leaf resource types that draw cost. Aggregate/parent resources are excluded so
 // the pool is not double-counted: a `host`/`vps` IS the thing the Hetzner pool
@@ -35,12 +36,6 @@ export interface DesiredAlloc {
 // it never falls to zero.
 function allocate(rs: AutoResource[], pool: AutoPool, out: DesiredAlloc[]): void {
   if (rs.length === 0) return;
-  // Managed workloads and mailboxes have no comparable usage measurement.
-  if (pool.provider === "contabo" && pool.label === CLUSTER_LABEL) {
-    for (const r of rs)
-      out.push({ resourceId: r.id, providerCostId: pool.id, weight: 1 / rs.length });
-    return;
-  }
   const present = rs.filter((r) => r.weight > 0);
   const avg = present.length > 0 ? present.reduce((s, r) => s + r.weight, 0) / present.length : 1;
   const eff = rs.map((r) => (r.weight > 0 ? r.weight : avg));
@@ -102,7 +97,7 @@ export function computeAutoAllocations(input: {
   // later pool: without that, a domain's zone pool and the mail host's pool both
   // claimed the domain's mailboxes and the whole upsert failed.
   for (const pool of input.pools) {
-    if (!pool.resourceId) continue;
+    if (!pool.resourceId || isPlatformPool(pool)) continue;
     const scoped = byId.get(pool.resourceId);
     const rs = (
       scoped && !EXCLUDED_TYPES.has(scoped.type)
@@ -120,7 +115,7 @@ export function computeAutoAllocations(input: {
   // not already claimed by a host pool.
   const poolByProvider = new Map<string, AutoPool>();
   for (const p of input.pools) {
-    if (p.resourceId) continue;
+    if (p.resourceId || isPlatformPool(p)) continue;
     if (!poolByProvider.has(p.provider)) poolByProvider.set(p.provider, p);
   }
   const byProvider = new Map<string, AutoResource[]>();
@@ -218,7 +213,7 @@ export async function refreshAllocationsInTx(db: Tx, period: string): Promise<vo
   const mailboxes = autoResources.filter((r) => r.type === "mailbox");
   const hostServed = new Map<string, AutoResource[]>();
   for (const pool of pools) {
-    if (!pool.resourceId) continue;
+    if (!pool.resourceId || isPlatformPool(pool)) continue;
     const hostId = pool.resourceId;
     // The container/mailbox/self served-set logic is specific to host CIs (a
     // Hetzner box). Other resource-scoped pools (e.g. a Railway project) are left
@@ -226,12 +221,7 @@ export async function refreshAllocationsInTx(db: Tx, period: string): Promise<vo
     // children (the project's services) via its default rule. Without this guard
     // a project pool would fall to the "serves nobody -> self" branch and land on
     // the project resource, which has no owner, instead of on its services.
-    const cluster = pool.provider === "contabo" && pool.label === CLUSTER_LABEL;
-    if (cluster && !resourceRows.some((r) => r.id === hostId)) {
-      hostServed.set(hostId, []);
-      continue;
-    }
-    if (!cluster && byId.get(hostId)?.type !== "host") continue;
+    if (byId.get(hostId)?.type !== "host") continue;
     const containers = autoResources.filter(
       (r) => r.parentResourceId === hostId && r.type === "container",
     );
@@ -240,8 +230,7 @@ export async function refreshAllocationsInTx(db: Tx, period: string): Promise<vo
     // attribution merely because this host also has containers.
     if (containers.length > 0 || hostMailboxes.length > 0)
       hostServed.set(hostId, [...containers, ...hostMailboxes]);
-    else if (!cluster && mailHostIds.has(hostId) && mailboxes.length > 0)
-      hostServed.set(hostId, mailboxes);
+    else if (mailHostIds.has(hostId) && mailboxes.length > 0) hostServed.set(hostId, mailboxes);
     else {
       const self = byId.get(hostId);
       hostServed.set(hostId, self ? [self] : []);
