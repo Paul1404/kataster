@@ -1,4 +1,5 @@
 import { type ClusterPlan, clusterTotal } from "../costs/contabo";
+import { parseController } from "./controller";
 
 type Host = {
   resourceId: string;
@@ -56,8 +57,27 @@ function count(value: unknown) {
 }
 
 // Namespace classification is for display only. Ownership never follows from it.
-const platform =
-  /^(?:kube-|cattle-|fleet-|longhorn-system$|cert-manager$|ingress-nginx$|velero$|metallb-system$|monitoring$|rancher-|system-upgrade$)/;
+const platformNamespaces = new Set([
+  "longhorn-system",
+  "cert-manager",
+  "ingress-nginx",
+  "velero",
+  "metallb-system",
+  "monitoring",
+  "system-upgrade",
+  "external-dns",
+  "storage",
+  "shared-storage",
+  "longhorn",
+  "local-path-storage",
+]);
+function isPlatform(namespace: string) {
+  return (
+    platformNamespaces.has(namespace) ||
+    /^(kube|cattle|fleet|rancher)-/.test(namespace) ||
+    /(^|-)(ingress|promotion|shared-storage|external-dns)$/.test(namespace)
+  );
+}
 
 export function projectVertex(
   now: Date,
@@ -108,25 +128,19 @@ export function projectVertex(
       result.backups.push({
         resourceId: row.id,
         lastSuccessAt: nonempty(metadata.lastSuccessAt),
-        packedBytes: count(metadata.packedBytes),
+        // The exporter uses zero when it has no storage measurement.
+        packedBytes: count(metadata.packedBytes) || null,
         accountCount: count(metadata.accountCount),
         estimateCents: estimate?.amountCents ?? null,
         poolId: estimate?.id ?? null,
       });
     } else if (row.type === "container" && row.provider === "contabo") {
-      const namespace = nonempty(metadata.site);
-      const [kind, controller, name, ...extra] = row.name.split("/");
-      if (
-        !namespace ||
-        namespace.includes("/") ||
-        !kind?.trim() ||
-        !controller?.trim() ||
-        !name?.trim() ||
-        extra.length
-      ) {
+      const parsed = parseController(metadata.site, row.name);
+      if (!parsed) {
         result.unclassifiedCount++;
         continue;
       }
+      const { namespace, kind, controller, name } = parsed;
       const id = [cluster.resourceId, namespace, kind, controller].join("/");
       let group = groups.get(id);
       if (!group) {
@@ -135,7 +149,7 @@ export function projectVertex(
           namespace,
           kind,
           controller,
-          context: platform.test(namespace) ? "platform" : "application",
+          context: isPlatform(namespace) ? "platform" : "application",
           containers: [],
         };
         groups.set(id, group);
