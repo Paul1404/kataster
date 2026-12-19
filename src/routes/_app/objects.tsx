@@ -19,7 +19,14 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { formatEuro, formatPeriod, relativeTime, resourceTypeLabel } from "@/lib/format";
+import { isCustomerResource } from "@/lib/customer-scope";
+import {
+  formatEuro,
+  formatNumber,
+  formatPeriod,
+  relativeTime,
+  resourceTypeLabel,
+} from "@/lib/format";
 import { compareProviders, providerLabel } from "@/lib/infrastructure";
 import { orpc, orpcClient } from "@/lib/orpc";
 import { useSelection } from "@/lib/use-selection";
@@ -27,6 +34,7 @@ import { cn } from "@/lib/utils";
 
 // The whole view lives in the URL, so a filtered list is a shareable link.
 const SearchSchema = v.object({
+  view: v.optional(v.literal("technical")),
   q: v.optional(v.string()),
   type: v.optional(v.string()),
   provider: v.optional(v.string()),
@@ -48,11 +56,16 @@ function ObjectsPage() {
   const navigate = Route.useNavigate();
   const qc = useQueryClient();
   const q = useQuery(orpc.resources.explore.queryOptions({ refetchInterval: 60_000 }));
-  const customersQuery = useQuery(orpc.customers.list.queryOptions());
+  const technical =
+    search.view === "technical" || (!!search.type && !isCustomerResource(search.type));
+  const customersQuery = useQuery(orpc.customers.list.queryOptions({ enabled: !technical }));
   const customers = (customersQuery.data ?? []).map((c) => ({ id: c.id, name: c.name }));
   const [busy, setBusy] = useState(false);
 
-  const rows = q.data?.rows ?? [];
+  const rows = useMemo(
+    () => (q.data?.rows ?? []).filter((r) => isCustomerResource(r.type) !== technical),
+    [q.data, technical],
+  );
   const period = q.data?.period ?? "";
   const status = search.status ?? "active";
   const sort = search.sort ?? "type";
@@ -61,6 +74,10 @@ function ObjectsPage() {
     navigate({
       search: (prev) => {
         const next = { ...prev, ...patch };
+        if (technical) {
+          next.view = "technical";
+          delete next.owner;
+        }
         for (const k of Object.keys(next) as (keyof Search)[]) {
           if (next[k] === "" || next[k] === undefined || (k !== "status" && next[k] === "all"))
             delete next[k];
@@ -83,14 +100,15 @@ function ObjectsPage() {
         (status === "all" || r.status === status) &&
         (!search.type || r.type === search.type) &&
         (!search.provider || r.provider === search.provider) &&
-        (!search.owner ||
+        (technical ||
+          !search.owner ||
           (search.owner === "unassigned"
             ? !r.ownerCustomerId
             : r.ownerCustomerId === search.owner)) &&
         (!term ||
           r.name.toLowerCase().includes(term) ||
           r.externalId.toLowerCase().includes(term) ||
-          (r.ownerName ?? "").toLowerCase().includes(term) ||
+          (!technical && (r.ownerName ?? "").toLowerCase().includes(term)) ||
           (r.parentName ?? "").toLowerCase().includes(term)),
     );
     const by: Record<string, (a: (typeof list)[number], b: (typeof list)[number]) => number> = {
@@ -100,9 +118,9 @@ function ObjectsPage() {
       type: (a, b) => a.type.localeCompare(b.type) || a.name.localeCompare(b.name),
     };
     return [...list].sort(by[sort]);
-  }, [rows, search, status, sort]);
+  }, [rows, search, status, sort, technical]);
 
-  const shownIds = useMemo(() => shown.map((r) => r.id), [shown]);
+  const shownIds = useMemo(() => (technical ? [] : shown.map((r) => r.id)), [shown, technical]);
   const sel = useSelection(shownIds);
   const totalCost = shown.reduce((s, r) => s + r.costCents, 0);
 
@@ -144,14 +162,19 @@ function ObjectsPage() {
     <div>
       <PageHeader
         title="Objekte"
-        description="Vertex-Knoten, Workloads und AWS-Ressourcen nach Kunde und Kosten filtern."
+        description={
+          technical
+            ? "Infrastruktur nach Anbieter, übergeordnetem Objekt und Typ. Namespaces und Controller findest du in Vertex."
+            : "Domains, Postfächer und SES-Mandanten Kunden zuordnen."
+        }
       />
       <div className="space-y-4 p-4 sm:p-8">
-        <InventoryLinks />
+        <InventoryLinks technical={technical} />
         <ListToolbar
           search={search.q ?? ""}
           onSearch={(q) => set({ q })}
-          placeholder="Name, Kennung, Kunde oder übergeordnetes Objekt"
+          placeholder={technical ? "Name, Kennung oder Host" : "Name, Kennung oder Kunde"}
+          className="max-sm:grid max-sm:grid-cols-2 max-sm:[&>div:first-child]:col-span-2 max-sm:[&>button]:min-h-11 max-sm:[&>button]:w-full"
         >
           <Select value={search.type ?? "all"} onValueChange={(type) => set({ type })}>
             <SelectTrigger className="w-44">
@@ -179,20 +202,22 @@ function ObjectsPage() {
               ))}
             </SelectContent>
           </Select>
-          <Select value={search.owner ?? "all"} onValueChange={(owner) => set({ owner })}>
-            <SelectTrigger className="w-48">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="all">Alle Eigentümer</SelectItem>
-              <SelectItem value="unassigned">Nicht zugeordnet</SelectItem>
-              {customers.map((c) => (
-                <SelectItem key={c.id} value={c.id}>
-                  {c.name}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
+          {!technical && (
+            <Select value={search.owner ?? "all"} onValueChange={(owner) => set({ owner })}>
+              <SelectTrigger className="w-48 max-sm:col-span-2">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">Alle Eigentümer</SelectItem>
+                <SelectItem value="unassigned">Nicht zugeordnet</SelectItem>
+                {customers.map((c) => (
+                  <SelectItem key={c.id} value={c.id}>
+                    {c.name}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          )}
           <Select value={status} onValueChange={(s) => set({ status: s as Search["status"] })}>
             <SelectTrigger className="w-36">
               <SelectValue />
@@ -218,7 +243,7 @@ function ObjectsPage() {
 
         <div className="flex flex-wrap gap-2 items-center justify-between text-xs text-muted-foreground">
           <span>
-            {shown.length} von {rows.length} Objekten
+            {formatNumber(shown.length)} von {formatNumber(rows.length)} Objekten
           </span>
           {period && (
             <span>
@@ -234,9 +259,11 @@ function ObjectsPage() {
             <div className="p-8 text-center text-sm text-muted-foreground">
               Kein Objekt passt zum Filter.
             </div>
+          ) : technical ? (
+            <TechnicalInventory rows={shown} />
           ) : (
             <div className="overflow-x-auto">
-              <table className="w-full text-sm max-sm:[&_tr>*:nth-child(n+3)]:hidden">
+              <table className="w-full text-sm max-lg:[&_tr>*:nth-child(n+3)]:hidden">
                 <thead className="border-b border-border bg-muted/30 text-xs text-muted-foreground">
                   <tr>
                     <th className="w-10 px-3 py-2">
@@ -295,7 +322,7 @@ function ObjectsPage() {
                               {r.name}
                             </span>
                           </Link>
-                          <div className="mt-1 wrap-anywhere text-xs text-muted-foreground sm:hidden">
+                          <div className="mt-1 wrap-anywhere text-xs text-muted-foreground lg:hidden">
                             <div>
                               {resourceTypeLabel(r.type)} ({STATUS_LABEL[r.status]}){" "}
                               {formatEuro(r.costCents)}
@@ -307,7 +334,9 @@ function ObjectsPage() {
                         </td>
                         <td className="px-4 py-2 text-xs">{resourceTypeLabel(r.type)}</td>
                         <td className="max-w-[12rem] truncate px-4 py-2 text-xs">
-                          {r.ownerName ?? <span className="text-amber-500">nicht zugeordnet</span>}
+                          {r.ownerName ?? (
+                            <span className="text-muted-foreground">Nicht zugeordnet</span>
+                          )}
                         </td>
                         <td className="max-w-[12rem] truncate px-4 py-2 text-xs text-muted-foreground">
                           {r.parentName ?? ""}
@@ -332,10 +361,10 @@ function ObjectsPage() {
           )}
         </Card>
 
-        {shown.length > 0 && (
+        {shownIds.length > 0 && (
           <BulkAssignBar
             selectedCount={sel.selected.size}
-            visibleCount={shown.length}
+            visibleCount={shownIds.length}
             allSelected={sel.allSelected}
             onSelectAll={sel.selectAll}
             onClear={sel.clear}
@@ -374,6 +403,56 @@ function ObjectsPage() {
           />
         )}
       </div>
+    </div>
+  );
+}
+
+type InventoryRow = Awaited<ReturnType<typeof orpcClient.resources.explore>>["rows"][number];
+
+function TechnicalInventory({ rows }: { rows: InventoryRow[] }) {
+  const groups = new Map<string, InventoryRow[]>();
+  for (const row of rows) {
+    const key = JSON.stringify([row.provider, row.parentResourceId, row.type]);
+    const group = groups.get(key);
+    if (group) group.push(row);
+    else groups.set(key, [row]);
+  }
+  return (
+    <div className="divide-y">
+      {Array.from(groups, ([key, group]) => {
+        const first = group[0]!;
+        return (
+          <details key={key} open={groups.size === 1}>
+            <summary className="cursor-pointer bg-muted/30 px-4 py-3 text-sm wrap-anywhere">
+              <span className="font-medium">
+                {first.parentName ?? providerLabel(first.provider)}
+              </span>
+              {" / "}
+              {resourceTypeLabel(first.type)} ({formatNumber(group.length)})
+              <span className="ml-3 text-xs tabular-nums text-muted-foreground">
+                {formatEuro(group.reduce((sum, r) => sum + r.costCents, 0))}
+              </span>
+            </summary>
+            <div className="divide-y divide-border/50">
+              {group.map((row) => (
+                <Link
+                  key={row.id}
+                  to="/ci/$id"
+                  params={{ id: row.id }}
+                  className="flex flex-wrap items-center gap-x-4 gap-y-1 px-4 py-3 text-sm hover:bg-accent/30"
+                >
+                  <span className="w-full wrap-anywhere font-medium sm:flex-1">{row.name}</span>
+                  <span className="text-xs text-muted-foreground">
+                    {providerLabel(row.provider)}, {STATUS_LABEL[row.status]}, gesehen{" "}
+                    {relativeTime(row.lastSeenAt)}
+                  </span>
+                  <span className="ml-auto tabular-nums">{formatEuro(row.costCents)}</span>
+                </Link>
+              ))}
+            </div>
+          </details>
+        );
+      })}
     </div>
   );
 }

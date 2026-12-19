@@ -1,7 +1,7 @@
 export const inventoryViews = [
   { label: "Hosts", search: { type: "host" } },
-  { label: "Workloads (Container)", search: { type: "container" } },
-  { label: "AWS", search: { provider: "aws" } },
+  { label: "Container", search: { type: "container" } },
+  { label: "AWS-Infrastruktur", search: { provider: "aws" } },
 ] as const;
 
 export const manualProviders = ["contabo", "aws", "other"] as const;

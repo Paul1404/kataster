@@ -147,7 +147,7 @@ export function ContractPositionsEditor({
             Noch keine Positionen. Lege unten fest, was dieser Kunde bezahlt.
           </div>
         ) : (
-          <table className="w-full text-sm">
+          <table className="w-full text-sm max-lg:block max-lg:[&_tbody]:block max-lg:[&_thead]:sr-only max-lg:[&_tr]:grid max-lg:[&_tr]:grid-cols-2 max-lg:[&_td]:text-left max-lg:[&_td:first-child]:col-span-2 max-lg:[&_td:last-child]:col-span-2 max-lg:[&_button]:min-h-11">
             <thead className="border-b border-border bg-muted/30 text-xs text-muted-foreground">
               <tr>
                 <th className="px-3 py-2 text-left font-medium">Position</th>
@@ -175,8 +175,12 @@ export function ContractPositionsEditor({
                         </div>
                       )}
                     </td>
-                    <td className="px-3 py-2 text-right tabular-nums">{p.quantity}</td>
                     <td className="px-3 py-2 text-right tabular-nums">
+                      <span className="lg:hidden">Menge </span>
+                      {p.quantity}
+                    </td>
+                    <td className="px-3 py-2 text-right tabular-nums">
+                      <span className="lg:hidden">Einzelpreis </span>
                       {formatEuro(p.unitPriceCents)}
                     </td>
                     <td className="px-3 py-2 text-xs">{INTERVAL_LABEL[p.interval]}</td>
@@ -185,7 +189,14 @@ export function ContractPositionsEditor({
                       {p.endsPeriod ? ` bis ${formatPeriod(p.endsPeriod)}` : ""}
                     </td>
                     <td className="px-3 py-2 text-right tabular-nums">
-                      {p.interval === "once" ? "" : formatEuro(monthlyCents(p))}
+                      {p.interval === "once" ? (
+                        ""
+                      ) : (
+                        <>
+                          <span className="lg:hidden">Monatlich </span>
+                          {formatEuro(monthlyCents(p))}
+                        </>
+                      )}
                     </td>
                     <td className="px-3 py-2">
                       <div className="flex justify-end gap-1">
