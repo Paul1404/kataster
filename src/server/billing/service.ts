@@ -5,6 +5,7 @@
 
 import { and, asc, eq, isNull, sql } from "drizzle-orm";
 import { isCustomerResource } from "../../lib/customer-scope";
+import { readAwsReport } from "../costs/aws-snapshot";
 import {
   type BillingReadiness,
   buildStatements,
@@ -88,6 +89,7 @@ async function loadPeriodRows(period: string) {
 }
 
 export interface MarginReport extends MarginSummary {
+  awsReport: ReturnType<typeof readAwsReport>;
   period: string;
 }
 
@@ -126,6 +128,7 @@ export async function loadMarginReport(period = periodOf(new Date())): Promise<M
   return {
     period,
     ...summary,
+    awsReport: readAwsReport(period, poolRows),
     rows,
     unallocatedCostCents: overheadCents,
   };
