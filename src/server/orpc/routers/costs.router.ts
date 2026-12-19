@@ -2,7 +2,15 @@ import { ORPCError } from "@orpc/server";
 import { asc, eq, sql } from "drizzle-orm";
 import * as v from "valibot";
 import { loadMarginReport } from "../../billing/service";
-import { refreshAutoAllocations } from "../../costs/auto-allocate";
+import { refreshAllocationsInTx, refreshAutoAllocations } from "../../costs/auto-allocate";
+import {
+  activeHosts,
+  CLUSTER_LABEL,
+  latestPlan,
+  lockPeriod,
+  SavePlan,
+  writePlan,
+} from "../../costs/contabo";
 import { AWS_COST_LABEL, AWS_DNS_LABEL_PREFIX } from "../../costs/ingest";
 import { periodOf, resolveAllocationsCents } from "../../costs/margin";
 import { db } from "../../db";
@@ -31,6 +39,26 @@ export function poolDisplayLabel(label: string, resourceName: string | null): st
 }
 
 export const costsRouter = {
+  contabo: {
+    get: authed.handler(async () => {
+      const period = periodOf(new Date());
+      return {
+        period,
+        hosts: await activeHosts(db),
+        plan: (await latestPlan(db, period))?.plan ?? null,
+      };
+    }),
+    save: authed.input(SavePlan).handler(async ({ input: { period, ...input } }) =>
+      db.transaction(async (tx) => {
+        await lockPeriod(tx, period);
+        if (period !== periodOf(new Date()))
+          throw new ORPCError("BAD_REQUEST", { message: "Bitte den aktuellen Monat neu laden." });
+        const plan = await writePlan(tx, period, input);
+        await refreshAllocationsInTx(tx, period);
+        return { period, plan };
+      }),
+    ),
+  },
   // --- Provider cost pools (the totals you pay each provider per month) ---
   pools: {
     list: authed
@@ -67,7 +95,8 @@ export const costsRouter = {
           // Metered pools are written by a connector sync; deleting one by hand
           // only lasts until the next sync, so the UI offers delete for manual
           // pools only and the server refuses the rest.
-          managed: r.source === "metered",
+          managed:
+            r.source === "metered" || (r.provider === "contabo" && r.label === CLUSTER_LABEL),
         }));
       }),
     upsert: authed
@@ -82,6 +111,10 @@ export const costsRouter = {
         }),
       )
       .handler(async ({ input }) => {
+        if (input.provider === "contabo" && input.label === CLUSTER_LABEL)
+          throw new ORPCError("BAD_REQUEST", {
+            message: "Bitte den Clusterpreis über die monatlichen Kosten ändern.",
+          });
         const [row] = await db
           .insert(providerCosts)
           .values({
@@ -105,10 +138,18 @@ export const costsRouter = {
       }),
     remove: authed.input(v.object({ id: v.string() })).handler(async ({ input }) => {
       const [pool] = await db
-        .select({ source: providerCosts.source })
+        .select({
+          source: providerCosts.source,
+          provider: providerCosts.provider,
+          label: providerCosts.label,
+        })
         .from(providerCosts)
         .where(eq(providerCosts.id, input.id));
       if (!pool) throw new ORPCError("NOT_FOUND", { message: "Kostenpool nicht gefunden" });
+      if (pool.provider === "contabo" && pool.label === CLUSTER_LABEL)
+        throw new ORPCError("BAD_REQUEST", {
+          message: "Bitte den Clusterpreis über die monatlichen Kosten ändern.",
+        });
       if (pool.source === "metered") {
         throw new ORPCError("BAD_REQUEST", {
           message: "Dieser Pool kommt aus einem Anbieter-Abgleich und lässt sich nicht löschen.",

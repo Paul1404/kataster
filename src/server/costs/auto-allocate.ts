@@ -2,6 +2,7 @@ import { and, eq, inArray, sql } from "drizzle-orm";
 import { db } from "../db";
 import { costAllocations, providerCosts } from "../db/schema/costs";
 import { resources } from "../db/schema/resources";
+import { carryPlan } from "./contabo";
 
 // Leaf resource types that draw cost. Aggregate/parent resources are excluded so
 // the pool is not double-counted: a `host`/`vps` IS the thing the Hetzner pool
@@ -143,7 +144,7 @@ export async function refreshAutoAllocations(period: string): Promise<void> {
   await db.transaction((tx) => refreshAllocationsInTx(tx, period));
 }
 
-async function refreshAllocationsInTx(db: Tx, period: string): Promise<void> {
+export async function refreshAllocationsInTx(db: Tx, period: string): Promise<void> {
   // Non-blocking: if another refresh for this period holds the lock, skip — its
   // run covers this period, and skipping avoids holding a pool connection in a
   // queue. Data stays consistent because every check triggers a refresh.
@@ -151,6 +152,7 @@ async function refreshAllocationsInTx(db: Tx, period: string): Promise<void> {
     await db.execute(sql`select pg_try_advisory_xact_lock(hashtext(${period})) as ok`)
   ).rows as { ok: boolean }[];
   if (!locked[0]?.ok) return;
+  await carryPlan(db, period);
 
   // Sequential on purpose: these run on the transaction's single connection, and
   // pg deprecates (pg@9 rejects) issuing a query while another is in flight on
@@ -174,7 +176,7 @@ async function refreshAllocationsInTx(db: Tx, period: string): Promise<void> {
     .from(resources)
     .where(eq(resources.status, "active"));
   const existing = await db
-    .select({ resourceId: costAllocations.resourceId, auto: costAllocations.auto })
+    .select()
     .from(costAllocations)
     .where(eq(costAllocations.period, period));
 
@@ -234,6 +236,14 @@ async function refreshAllocationsInTx(db: Tx, period: string): Promise<void> {
 
   const desired = computeAutoAllocations({ pools, resources: autoResources, hostServed });
 
+  // Manual weights already consume part of their pool.
+  const reserved = new Map<string, number>();
+  for (const a of existing) {
+    if (!a.auto && a.mode === "weighted" && a.providerCostId)
+      reserved.set(a.providerCostId, (reserved.get(a.providerCostId) ?? 0) + (a.weight ?? 0));
+  }
+  for (const d of desired) d.weight *= Math.max(0, 1 - (reserved.get(d.providerCostId) ?? 0));
+
   if (desired.length > 0) {
     await db
       .insert(costAllocations)
@@ -250,6 +260,7 @@ async function refreshAllocationsInTx(db: Tx, period: string): Promise<void> {
       )
       .onConflictDoUpdate({
         target: [costAllocations.resourceId, costAllocations.period],
+        setWhere: eq(costAllocations.auto, true),
         set: {
           mode: sql`excluded.mode`,
           weight: sql`excluded.weight`,

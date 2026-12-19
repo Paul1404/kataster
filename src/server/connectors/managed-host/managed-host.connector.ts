@@ -1,5 +1,7 @@
 import { eq } from "drizzle-orm";
 import * as v from "valibot";
+import { activeHosts, latestPlan, members } from "../../costs/contabo";
+import { periodOf } from "../../costs/margin";
 import { db } from "../../db";
 import { hostInventory } from "../../db/schema/host-inventory";
 import { summarizeHost } from "../../host-inventory/schema";
@@ -26,13 +28,19 @@ export const managedHostConnector = defineConnector({
     const row = await db.query.hostInventory.findFirst({
       where: eq(hostInventory.hostname, target),
     });
-    return row
-      ? summarizeHost(row.payload, ctx.now)
-      : {
-          status: "unknown",
-          latencyMs: null,
-          message: "Noch kein Hostinventar empfangen",
-          raw: {},
-        };
+    if (row) {
+      const latest = await latestPlan(db, periodOf(ctx.now));
+      const ids = latest ? members(latest.plan) : [];
+      const covered =
+        ids.length > 0 &&
+        (await activeHosts(db)).some((h) => h.name === target && ids.includes(h.id));
+      return summarizeHost(row.payload, ctx.now, covered);
+    }
+    return {
+      status: "unknown",
+      latencyMs: null,
+      message: "Noch kein Hostinventar empfangen",
+      raw: {},
+    };
   },
 });

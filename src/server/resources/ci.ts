@@ -165,7 +165,14 @@ export async function pruneStaleCIs(cutoff: Date): Promise<void> {
   const staleIds = stale.map((r) => r.id);
   if (staleIds.length > 0) {
     // A gone host stops being a cost pool; the CI itself is kept as decommissioned.
-    await db.delete(providerCosts).where(inArray(providerCosts.resourceId, staleIds));
+    await db
+      .delete(providerCosts)
+      .where(
+        and(
+          inArray(providerCosts.resourceId, staleIds),
+          sql`${providerCosts.metadata}->>'source' is distinct from 'cluster-plan'`,
+        ),
+      );
     await setResourceStatus({ resourceIds: staleIds, status: "decommissioned", actor: "worker" });
   }
   // Facets whose source stopped reporting, on CIs that otherwise persist.
