@@ -289,7 +289,7 @@ describe("awsConnector", () => {
 });
 
 describe("AWS billing", () => {
-  const check = (options = {}) =>
+  const check = (options = {}, now = ctx.now) =>
     awsConnector.check(
       "*",
       cfg({
@@ -302,7 +302,7 @@ describe("AWS billing", () => {
         ...options,
       }),
       secrets,
-      ctx,
+      { ...ctx, now },
     );
   const group = (service: string, usageType: string, Amount: string) => ({
     Keys: [service, usageType],
@@ -315,19 +315,28 @@ describe("AWS billing", () => {
     Price: 12,
     InvoiceId: "private",
   };
-  const empty = { ResultsByTime: [{ Groups: [], Estimated: false }] };
+  const TimePeriod = { Start: "2026-06-28", End: "2026-06-29" };
+  const empty = { ResultsByTime: [{ TimePeriod, Groups: [], Estimated: false }] };
 
   it("sums exact usage across pages before rounding and enriches registrar history", async () => {
     const ce = vi.fn(({ NextPageToken }) =>
       NextPageToken
         ? {
             ResultsByTime: [
-              { Estimated: true, Groups: [group("Tax", "", "0.004"), group("DNS", "", "-3.00")] },
+              {
+                TimePeriod,
+                Estimated: true,
+                Groups: [group("Tax", "", "0.004"), group("DNS", "", "-3.00")],
+              },
             ],
           }
         : {
             ResultsByTime: [
-              { Estimated: false, Groups: [group("DNS", "Zone", "1.00400000000000001")] },
+              {
+                TimePeriod: { Start: "2026-06-27" },
+                Estimated: false,
+                Groups: [group("DNS", "Zone", "1.00400000000000001")],
+              },
             ],
             NextPageToken: "next",
           },
@@ -346,8 +355,8 @@ describe("AWS billing", () => {
     expect(ce.mock.calls.map(([input]) => input)).toEqual(
       [undefined, "next"].map((NextPageToken) => ({
         NextPageToken,
-        TimePeriod: { Start: "2026-06-01", End: "2026-07-01" },
-        Granularity: "MONTHLY",
+        TimePeriod: { Start: "2026-06-01", End: "2026-06-29" },
+        Granularity: "DAILY",
         Metrics: ["UnblendedCost"],
         GroupBy: [
           { Type: "DIMENSION", Key: "SERVICE" },
@@ -356,7 +365,7 @@ describe("AWS billing", () => {
       })),
     );
     expect(billing).toHaveBeenNthCalledWith(2, {
-      Start: new Date("2025-06-01"),
+      Start: new Date("2025-04-01"),
       End: ctx.now,
       Marker: "more",
       MaxItems: 100,
@@ -371,9 +380,9 @@ describe("AWS billing", () => {
         observedAt: ctx.now.toISOString(),
         estimated: true,
         usage: [
-          { service: "DNS", usageType: "Zone", usd: "1.00400000000000001" },
-          { service: "Tax", usageType: "", usd: "0.004" },
-          { service: "DNS", usageType: "", usd: "-3.00" },
+          { day: "2026-06-27", service: "DNS", usageType: "Zone", usd: "1.00400000000000001" },
+          { day: "2026-06-28", service: "Tax", usageType: "", usd: "0.004" },
+          { day: "2026-06-28", service: "DNS", usageType: "", usd: "-3.00" },
         ],
         domains: [
           {
@@ -386,6 +395,65 @@ describe("AWS billing", () => {
         ],
       },
     });
+  });
+
+  it("separates daily usage, totals and estimates across a UTC year boundary", async () => {
+    const now = new Date("2027-01-01T23:59:59Z");
+    const ce = vi.fn(() => ({
+      ResultsByTime: [
+        {
+          TimePeriod: { Start: "2026-12-31" },
+          Estimated: false,
+          Groups: [group("DNS", "Zone", "9")],
+        },
+        {
+          TimePeriod: { Start: "2027-01-01" },
+          Estimated: true,
+          Groups: [group("DNS", "Zone", "0.25")],
+        },
+      ],
+    }));
+    const billing = vi.fn(() => ({ BillingRecords: [charge] }));
+    setMocks({ GetCostAndUsage: ce, ViewBilling: billing });
+    const result = await check({ reconcilePreviousCost: true }, now);
+    expect(ce).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        Granularity: "DAILY",
+        TimePeriod: { Start: "2026-12-01", End: "2027-01-02" },
+      }),
+    );
+    expect(billing).toHaveBeenCalledTimes(1);
+    const cost = (result.raw as any).cost;
+    expect(cost).toMatchObject({
+      period: "2027-01",
+      amountCents: 25,
+      byService: { DNS: 25 },
+      metering: { period: "2027-01", estimated: true, usage: [{ day: "2027-01-01", usd: "0.25" }] },
+      previousMetering: {
+        period: "2026-12",
+        estimated: false,
+        usage: [{ day: "2026-12-31", usd: "9" }],
+      },
+    });
+    expect(cost.previousMetering.domains).toEqual(cost.metering.domains);
+    expect(cost.metering.domains).toHaveLength(1);
+  });
+
+  it.each([undefined, "2026-05-31", "2026-06-29", "2026-06-00"])(
+    "rejects missing or out-of-range day %s",
+    async (Start) => {
+      setMocks({
+        GetCostAndUsage: () => ({ ResultsByTime: [{ TimePeriod: { Start }, Groups: [] }] }),
+      });
+      expect((await check()).raw).not.toHaveProperty("cost");
+    },
+  );
+
+  it("does not invent an empty prior period when only current data arrives", async () => {
+    setMocks({ GetCostAndUsage: () => empty, ViewBilling: () => ({ BillingRecords: [] }) });
+    const result = await check({ reconcilePreviousCost: true });
+    expect(result.raw).toHaveProperty("cost.metering");
+    expect(result.raw).not.toHaveProperty("cost.previousMetering");
   });
 
   it("skips both paid reads when gated and distinguishes empty results", async () => {
@@ -420,7 +488,7 @@ describe("AWS billing", () => {
         GetCostAndUsage: ({ NextPageToken }) => {
           if (NextPageToken && mode === "error") throw new Error("private");
           if (NextPageToken && mode === "invalid")
-            return { ResultsByTime: [{ Groups: [group("DNS", "Zone", "1x")] }] };
+            return { ResultsByTime: [{ TimePeriod, Groups: [group("DNS", "Zone", "1x")] }] };
           return { ...empty, NextPageToken: "again" };
         },
       });
