@@ -75,6 +75,7 @@ const AwsConfig = v.object({
     ),
     true,
   ),
+  reconcilePreviousCost: v.optional(v.pipe(v.boolean(), v.title("Vormonat abgleichen")), false),
   pullCost: v.optional(
     v.pipe(
       v.boolean(),
@@ -515,7 +516,7 @@ async function domainCharges(
     region: "us-east-1",
     credentials: credentials(secrets),
   });
-  const start = new Date(Date.UTC(now.getUTCFullYear() - 1, now.getUTCMonth(), 1));
+  const start = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 14, 1));
   const expiry = new Map(registry.map((d) => [d.name, d.expiresAt]));
   const rows: NonNullable<AwsMetering["domains"]> = [];
   const seen = new Set<string>();
@@ -549,26 +550,25 @@ async function collectCost(
   secrets: Secrets,
   signal: AbortSignal,
   now: Date,
+  reconcilePreviousCost: boolean,
   registry: RegistryOut[],
 ) {
   const client = new CostExplorerClient({ region: "us-east-1", credentials: credentials(secrets) });
-  const period = now.toISOString().slice(0, 7);
-  const next = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1));
-  const metering: AwsMetering = {
-    period,
-    observedAt: now.toISOString(),
-    estimated: false,
-    usage: [],
-    domains: null,
-  };
-  const services = new Map<string, string[]>();
+  const observedAt = now.toISOString();
+  const period = observedAt.slice(0, 7);
+  const previous = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 1, 1))
+    .toISOString()
+    .slice(0, 7);
+  const start = `${reconcilePreviousCost ? previous : period}-01`;
+  const end = new Date(now.getTime() + DAY_MS).toISOString().slice(0, 10);
+  const months = new Map<string, AwsMetering>();
   const seen = new Set<string>();
   let token: string | undefined;
   do {
     const page = await client.send(
       new GetCostAndUsageCommand({
-        TimePeriod: { Start: `${period}-01`, End: next.toISOString().slice(0, 10) },
-        Granularity: "MONTHLY",
+        TimePeriod: { Start: start, End: end },
+        Granularity: "DAILY",
         Metrics: ["UnblendedCost"],
         GroupBy: [
           { Type: "DIMENSION", Key: "SERVICE" },
@@ -581,6 +581,22 @@ async function collectCost(
     if (!page.ResultsByTime?.length) throw new Error("Kostenzeitraum fehlt");
     for (const result of page.ResultsByTime) {
       if (!result.Groups) throw new Error("Kostengruppen fehlen");
+      const day = result.TimePeriod?.Start;
+      if (
+        !day ||
+        !/^\d{4}-\d{2}-\d{2}$/.test(day) ||
+        day < start ||
+        day >= end ||
+        new Date(day).toISOString().slice(0, 10) !== day
+      ) {
+        throw new Error("Ungültiger Kostentag");
+      }
+      const month = day.slice(0, 7);
+      let metering = months.get(month);
+      if (!metering) {
+        metering = { period: month, observedAt, estimated: false, usage: [], domains: null };
+        months.set(month, metering);
+      }
       metering.estimated ||= result.Estimated ?? true;
       for (const group of result.Groups) {
         const [service, usageType] = group.Keys ?? [];
@@ -596,27 +612,41 @@ async function collectCost(
         ) {
           throw new Error("Ungültige Kostengruppe");
         }
-        metering.usage.push({ service, usageType, usd });
-        const amounts = services.get(service) ?? [];
-        amounts.push(usd);
-        services.set(service, amounts);
+        metering.usage.push({ day, service, usageType, usd });
       }
     }
     token = page.NextPageToken;
     checkCursor(seen, token);
   } while (token);
+  const metering = months.get(period);
+  if (!metering) throw new Error("Kosten für den laufenden Monat fehlen");
+  const previousMetering = months.get(previous);
+  const services = new Map<string, string[]>();
+  for (const { service, usd } of metering.usage) {
+    const amounts = services.get(service) ?? [];
+    amounts.push(usd);
+    services.set(service, amounts);
+  }
   const amountCents = cents(metering.usage.map((row) => row.usd));
   const byService = Object.fromEntries(
     [...services].map(([name, amounts]) => [name, cents(amounts)]),
   );
   try {
     metering.domains = await domainCharges(secrets, signal, now, registry);
+    if (previousMetering) previousMetering.domains = metering.domains;
   } catch {
     signal.throwIfAborted();
     // Discard partial registrar pages without losing the complete account total.
   }
   return {
-    block: { amountCents, currency: "USD", period, byService, metering },
+    block: {
+      amountCents,
+      currency: "USD",
+      period,
+      byService,
+      metering,
+      ...(previousMetering ? { previousMetering } : {}),
+    },
     findings: [] as Finding[],
     errored: 0,
   };
@@ -706,6 +736,7 @@ export const awsConnector = defineConnector({
         secrets,
         ctx.signal,
         ctx.now,
+        config.reconcilePreviousCost,
         (raw.registry as { list: RegistryOut[] } | undefined)?.list ?? [],
       ),
     );
