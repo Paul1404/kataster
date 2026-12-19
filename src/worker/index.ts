@@ -206,13 +206,14 @@ async function runCheck(assetId: string): Promise<void> {
   if (
     asset.connectorId === "aws" ||
     asset.connectorId === "hetzner-cloud" ||
-    asset.connectorId === "railway"
+    asset.connectorId === "railway" ||
+    asset.connectorId === "managed-host"
   ) {
     try {
       // Close the attribution loop: a resource discovered before its domain or
       // parent got an owner picks that owner up now. High-confidence only; name
       // matches stay a suggestion for the billing page.
-      if (BILLING_AUTO_ASSIGN) {
+      if (BILLING_AUTO_ASSIGN && asset.connectorId !== "managed-host") {
         const applied = await applyOwnerSuggestions({ minConfidence: "high", actor: "worker" });
         for (const a of applied) {
           console.log(`[worker] assigned ${a.resourceName} to ${a.customerName} (${a.reason})`);

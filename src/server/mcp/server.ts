@@ -8,6 +8,7 @@ import {
   loadStatements,
 } from "../billing/service";
 import { requireConnector } from "../connectors/registry";
+import { CLUSTER_LABEL } from "../costs/contabo";
 import { periodOf } from "../costs/margin";
 import { db } from "../db";
 import { assets } from "../db/schema/assets";
@@ -512,11 +513,13 @@ const TOOLS: Tool[] = [
     ),
     async run(args) {
       const { provider, period, label, amountCents } = args as {
-        provider: "aws" | "hetzner" | "railway" | "mailcow" | "other";
+        provider: "aws" | "hetzner" | "railway" | "mailcow" | "other" | "contabo";
         period: string;
         label: string;
         amountCents: number;
       };
+      if (provider === "contabo" && label === CLUSTER_LABEL)
+        throw new Error("Cluster costs are managed separately");
       await db
         .insert(providerCosts)
         .values({ provider, period, label, amountCents, source: "fixed" })

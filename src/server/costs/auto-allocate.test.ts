@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { type AutoResource, computeAutoAllocations, resourceWeight } from "./auto-allocate";
+import { CLUSTER_LABEL } from "./contabo";
 
 const pool = (id: string, provider: string, resourceId: string | null = null) => ({
   id,
@@ -209,4 +210,18 @@ describe("resourceWeight", () => {
     expect(resourceWeight("railway_service", {})).toBe(1);
     expect(resourceWeight("cloudfront_distribution", {})).toBe(1);
   });
+});
+
+it("splits cluster costs equally despite incompatible usage signals", () => {
+  const served = [
+    res("a", "contabo", "container", 102400),
+    res("b", "contabo", "container", 25),
+    res("c", "stalwart", "mailbox", 1),
+  ];
+  const rows = computeAutoAllocations({
+    pools: [{ ...pool("p", "contabo", "h"), label: CLUSTER_LABEL }],
+    resources: served,
+    hostServed: new Map([["h", served]]),
+  });
+  expect(rows.map((r) => r.weight)).toEqual([1 / 3, 1 / 3, 1 / 3]);
 });

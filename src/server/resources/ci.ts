@@ -1,4 +1,5 @@
 import { and, eq, inArray, lt, sql } from "drizzle-orm";
+import { periodOf } from "../costs/margin";
 import { db } from "../db";
 import { providerCosts } from "../db/schema/costs";
 import { resourceSources } from "../db/schema/resource-sources";
@@ -147,9 +148,8 @@ export async function reconcileDomain(
  * global (no connection scope), so the per-connection pruneStale in sync.ts can't
  * reach them; without this a decommissioned host or a domain removed from Route53
  * would linger forever (still drawing cost / carrying a stale owner). A generous
- * cutoff (days) means a transient failed check can't wipe a live CI. A pruned host's
- * cost pool is deleted with it so it can't degrade into a provider-wide pool via the
- * set-null FK; its children (containers/mailboxes) detach via parentResourceId.
+ * cutoff (days) means a transient failed check can't wipe a live CI. Retirement
+ * preserves the CI and its historical pool references.
  */
 export async function pruneStaleCIs(cutoff: Date): Promise<void> {
   const stale = await db
@@ -164,8 +164,17 @@ export async function pruneStaleCIs(cutoff: Date): Promise<void> {
     );
   const staleIds = stale.map((r) => r.id);
   if (staleIds.length > 0) {
-    // A gone host stops being a cost pool; the CI itself is kept as decommissioned.
-    await db.delete(providerCosts).where(inArray(providerCosts.resourceId, staleIds));
+    // Missing inventory does not cancel the recurring contract or its snapshots.
+    await db
+      .delete(providerCosts)
+      .where(
+        and(
+          inArray(providerCosts.resourceId, staleIds),
+          eq(providerCosts.period, periodOf(new Date())),
+          eq(providerCosts.source, "metered"),
+          sql`not exists (select 1 from cost_allocations ca where ca.provider_cost_id = "provider_costs"."id" and not ca.auto)`,
+        ),
+      );
     await setResourceStatus({ resourceIds: staleIds, status: "decommissioned", actor: "worker" });
   }
   // Facets whose source stopped reporting, on CIs that otherwise persist.
