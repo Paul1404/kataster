@@ -21,14 +21,18 @@ See [the publication boundary](docs/publication.md).
 
 ## From infrastructure to an invoice
 
-1. **Discover:** AWS, SSM, Mailcow, Hetzner Cloud, Railway, WordPress, Checkmk,
-   and HTTP connectors feed inventory or health checks.
-2. **Assign:** give each resource an owner, retain its lifecycle, and record
-   ownership changes instead of losing history when infrastructure disappears.
-3. **Account:** allocate provider cost pools to resources, maintain contract
-   positions, and see customer margin separately from internal overhead.
-4. **Invoice:** check billing readiness, create invoice snapshots, and keep
-   the original lines and recipient details fixed after creation.
+Vertex inventory reports describe a logical Kubernetes cluster, its Contabo
+nodes and the workload controllers in each namespace. Container definitions
+belong to controller templates. They provide no information about pod placement
+or resource consumption. The Vertex page also shows Stalwart mailbox totals and
+the B2 backup estimate.
+
+Customer assignments apply to domains, mailboxes and SES tenants. Technical
+inventory stays available for inspection without generating assignment tasks.
+AWS costs can follow the services they support. Contabo and B2 remain shared
+overhead unless an operator assigns an explicit share to a customer service.
+Contract positions determine customer charges. Invoices preserve the lines and
+recipient details as they were at creation.
 
 The background worker synchronizes inventory and provider costs. The German operator
 interface keeps inventory, source freshness, costs, and billing connected.
@@ -46,9 +50,9 @@ TanStack Start (Vite) + Router + Query + Form, Tailwind v4 + shadcn/ui, oRPC, be
 
 ## How it works
 
-- **Connectors** declare configuration and health or discovery behavior under `src/server/connectors/`. The registry includes AWS, SSM, Mailcow, Hetzner Cloud, Railway, WordPress, Checkmk, and HTTP.
+- **Active sources** are AWS and the managed inventory feed. Legacy connector code remains available for historical data.
 - **Connections** hold encrypted credentials (AES-256-GCM). Configure an API key once, reference it from many assets.
-- **Resources** are Configuration Items with an owner, a lifecycle status, and an audit trail. Connectors discover and enrich them; nothing is deleted, stale objects are decommissioned.
+- **Resources** are Configuration Items with lifecycle status, an audit trail and optional ownership. Retired objects retain their history.
 - **Customers** are CRM records with contacts, billing fields, and contract positions. Cost is attributed per resource and compared with what each customer pays.
 - A **worker** process runs scheduled checks via BullMQ and writes results to Postgres.
 

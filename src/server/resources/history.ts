@@ -1,4 +1,6 @@
-import { and, eq, inArray, isNull } from "drizzle-orm";
+import { ORPCError } from "@orpc/server";
+import { eq, inArray } from "drizzle-orm";
+import { isCustomerResource } from "../../lib/customer-scope";
 import { db } from "../db";
 import { customers } from "../db/schema/customers";
 import { resourceHistory, resources } from "../db/schema/resources";
@@ -24,45 +26,47 @@ export async function recordResourceHistory(
   await executor.insert(resourceHistory).values(rows.map((e) => ({ ...e, actor })));
 }
 
-/**
- * Set the owner of resources and record who did it. Railway services follow
- * their project. Only rows whose owner actually changes produce history.
- * With `onlyUnowned`, resources that already have an owner are left alone (the
- * worker's autonomous path must never override a human decision).
- */
-export async function assignOwnerWithHistory(input: {
+interface OwnerAssignment {
   resourceIds: string[];
   customerId: string | null;
   actor: string;
   onlyUnowned?: boolean;
-}): Promise<number> {
-  if (input.resourceIds.length === 0) return 0;
+}
+
+export async function assignOwnerWithHistory(input: OwnerAssignment): Promise<number> {
+  return (await assignOwnerReturningIds(input)).length;
+}
+
+// Lock before checking ownership so concurrent manual changes win over suggestions.
+// Return the changed IDs so the worker reports only assignments it actually made.
+export async function assignOwnerReturningIds(input: OwnerAssignment): Promise<string[]> {
+  if (input.resourceIds.length === 0) return [];
   return db.transaction(async (tx) => {
-    const services = await tx
-      .select({ id: resources.id })
-      .from(resources)
-      .where(
-        and(
-          inArray(resources.parentResourceId, input.resourceIds),
-          eq(resources.type, "railway_service"),
-        ),
-      );
-    const ids = [...new Set([...input.resourceIds, ...services.map((s) => s.id)])];
+    const ids = [...new Set(input.resourceIds)];
     const before = await tx
       .select({
         id: resources.id,
+        type: resources.type,
+        status: resources.status,
         ownerCustomerId: resources.ownerCustomerId,
         ownerName: customers.name,
       })
       .from(resources)
       .leftJoin(customers, eq(customers.id, resources.ownerCustomerId))
-      .where(
-        input.onlyUnowned
-          ? and(inArray(resources.id, ids), isNull(resources.ownerCustomerId))
-          : inArray(resources.id, ids),
-      );
-    const targets = before.filter((r) => r.ownerCustomerId !== input.customerId);
-    if (targets.length === 0) return 0;
+      .where(inArray(resources.id, ids))
+      .orderBy(resources.id)
+      .for("update", { of: resources });
+    if (before.some((row) => !isCustomerResource(row.type))) {
+      throw new ORPCError("BAD_REQUEST", {
+        message: "Technische Ressourcen können keinem Kunden zugeordnet werden.",
+      });
+    }
+    const targets = before.filter(
+      (r) =>
+        (!input.onlyUnowned || (r.status === "active" && !r.ownerCustomerId)) &&
+        r.ownerCustomerId !== input.customerId,
+    );
+    if (targets.length === 0) return [];
 
     let newName: string | null = null;
     if (input.customerId) {
@@ -92,7 +96,7 @@ export async function assignOwnerWithHistory(input: {
       input.actor,
       tx,
     );
-    return targets.length;
+    return targets.map((t) => t.id);
   });
 }
 

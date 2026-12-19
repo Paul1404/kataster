@@ -48,6 +48,10 @@ customer owns each one, what it costs, and what is invoiced for it.
   suggestion pass then re-assigns it on the next check (owner thrash once a
   minute, audit trail full of noise). Procedures that write those typed tables
   must mirror the change onto the CI with `assignOwnerWithHistory`.
+- Only types in `src/lib/customer-scope.ts` accept direct customer ownership.
+  Keep historical infrastructure owners intact and exclude them from assignment,
+  suggestions, customer counts and billing. Resolve pooled shares before filtering
+  customer lines so the remaining shares retain their original amounts.
 - Owner and status changes go through `src/server/resources/history.ts`
   (`assignOwnerWithHistory`, `setResourceStatus`) so `resource_history`
   records who changed what: `user:<email>`, `worker`, or `mcp`. Never update
@@ -248,7 +252,6 @@ merging. Rebuild images for package updates, never mutate a running deployment.
 `sync_host_inventory` for that host. Keep host credentials out of MCP arguments,
 responses and audit details; registration accepts only a SHA-256 hash.
 Preserve mailbox CI IDs and manually assigned owners when adopting Stalwart.
-A mixed host's cost pool serves both its containers and its own mailboxes.
 B2 amounts are explicitly storage estimates, never invoice or payment evidence.
 Retiring a source disables checks and closes its incidents with the retirement
 reason while retaining resources, ownership and historical cost records.
@@ -266,9 +269,11 @@ readable in storage but is not collected or shown as product functionality.
 The authenticated `costs.contabo` API stores one gross EUR plan per UTC month
 in the fixed cluster pool's metadata. A host report cannot add another charge
 for a covered node or the logical host. Carry the latest plan forward under the
-period lock. Inventory retirement does not cancel a contract. Split the remaining
-pool equally across active containers and mailboxes after manual shares because
-host reports lack comparable usage data. Unowned shares stay in overhead.
+period lock. Inventory retirement does not cancel a contract. Contabo and B2 default to
+platform overhead. Never infer costs from container or mailbox counts. Only
+explicit shares on customer services reduce overhead. Resolve weighted shares
+to cents before adding each pool's unused balance to overhead. Fixed amounts
+are separate expenses. Cost allocation never changes customer prices.
 
 B2 estimates roll forward only on inventory ingestion for the matching active
 backup with explicit `metadata.recurring` and `metadata.estimated` flags.

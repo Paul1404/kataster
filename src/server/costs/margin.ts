@@ -1,5 +1,21 @@
 // Pure cost allocation + margin rollup. No DB access -- the router feeds it rows.
 
+export function isPlatformPool(pool: { provider: string }) {
+  return pool.provider === "contabo" || pool.provider === "backblaze";
+}
+
+// Ignore obsolete automatic shares until the worker refreshes this month.
+// Earlier periods retain their recorded allocations.
+export function effectiveAllocations<T extends { auto: boolean; providerCostId: string | null }>(
+  period: string,
+  rows: T[],
+  pools: { id: string; provider: string }[],
+) {
+  if (period !== periodOf(new Date())) return rows;
+  const platform = new Set(pools.filter(isPlatformPool).map((p) => p.id));
+  return rows.filter((a) => !a.auto || !a.providerCostId || !platform.has(a.providerCostId));
+}
+
 export interface AllocationInput {
   resourceId: string;
   mode: "fixed" | "weighted";
@@ -57,7 +73,11 @@ export function resolveAllocationsCents(
     const target = Math.round(shares.reduce((s, x) => s + x.exact, 0));
     for (const x of shares) out[x.index] = Math.floor(x.exact);
     let left = target - shares.reduce((s, x) => s + out[x.index]!, 0);
-    const byRest = [...shares].sort((a, b) => (b.exact % 1) - (a.exact % 1) || a.index - b.index);
+    const byRest = [...shares].sort(
+      (a, b) =>
+        (b.exact % 1) - (a.exact % 1) ||
+        allocations[a.index]!.resourceId.localeCompare(allocations[b.index]!.resourceId),
+    );
     for (const x of byRest) {
       if (left <= 0) break;
       out[x.index]! += 1;
@@ -96,12 +116,17 @@ export function rollupMargin(input: {
 }): MarginSummary {
   const resolved = resolveAllocationsCents(input.allocations, input.pools);
   const costByCustomer = new Map<string, number>();
+  const remaining = new Map(input.pools.map((p) => [p.id, p.amountCents]));
   let unallocatedCostCents = 0;
   let totalCostCents = 0;
 
   for (const [i, alloc] of input.allocations.entries()) {
     const cents = resolved[i]!;
     if (cents === 0) continue;
+    if (alloc.mode === "weighted" && alloc.providerCostId) {
+      const id = alloc.providerCostId;
+      remaining.set(id, (remaining.get(id) ?? 0) - cents);
+    }
     totalCostCents += cents;
     const owner = input.resourceOwner.get(alloc.resourceId) ?? null;
     if (owner == null) {
@@ -109,6 +134,14 @@ export function rollupMargin(input: {
       continue;
     }
     costByCustomer.set(owner, (costByCustomer.get(owner) ?? 0) + cents);
+  }
+
+  // Fixed amounts are independent expenses. Only weighted rows consume a pool.
+  for (const cents of remaining.values()) {
+    if (cents > 0) {
+      totalCostCents += cents;
+      unallocatedCostCents += cents;
+    }
   }
 
   const chargeByCustomer = new Map(input.pricing.map((p) => [p.customerId, p.amountCents]));

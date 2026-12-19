@@ -1,33 +1,24 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { Boxes, Mail, Phone, User } from "lucide-react";
+import { Mail, Phone, User } from "lucide-react";
 import { ConnectorGlyph } from "@/components/connector-glyph";
 import { ContractPositionsEditor } from "@/components/customers/contract-positions";
 import { CapabilityDots } from "@/components/map/capability-dots";
 import { PageHeader } from "@/components/page-header";
-import { StatusDot } from "@/components/status-badge";
 import { Badge } from "@/components/ui/badge";
 import { Card } from "@/components/ui/card";
 import { KIND_LABEL } from "@/lib/customer";
-import { formatEuro, formatPeriod, relativeTime, resourceTypeLabel } from "@/lib/format";
+import { isCustomerResource } from "@/lib/customer-scope";
+import { formatEuro, formatPeriod, resourceTypeLabel } from "@/lib/format";
 import { orpc } from "@/lib/orpc";
 
 // Plural labels for the resource types a customer can own.
 const TYPE_LABEL: Record<string, string> = {
   domain: "Domains",
   registered_domain: "Registrierte Domains",
-  dns_zone: "DNS-Zonen",
-  cloudfront_distribution: "CloudFront",
-  cert: "Zertifikate",
-  acm_cert: "Zertifikate",
-  ses_identity: "SES-Identitäten",
   ses_tenant: "SES-Mandanten",
   mail_domain: "Mail-Domains",
   mailbox: "Postfächer",
-  container: "Container",
-  host: "Hosts",
-  railway_project: "Railway-Projekte",
-  railway_service: "Railway-Services",
 };
 
 const STATUS_LABEL: Record<string, string> = {
@@ -35,9 +26,6 @@ const STATUS_LABEL: Record<string, string> = {
   prospect: "Interessent",
   churned: "abgewandert",
 };
-
-// Resource types that have a Configuration Item detail page.
-const CI_TYPES = new Set(["host", "domain"]);
 
 interface OwnedResource {
   id: string;
@@ -64,7 +52,11 @@ export function CustomerDetail({ id }: { id: string }) {
         <PageHeader title="Kunde" />
         <div className="p-8 text-sm text-muted-foreground">
           {q.isError ? "Dieser Kunde konnte nicht geladen werden. " : "Nicht gefunden. "}
-          <Link to="/customers" className="text-primary hover:underline">
+          <Link
+            to="/objects"
+            search={{ owner: "unassigned" }}
+            className="text-primary hover:underline"
+          >
             Zurück
           </Link>
         </div>
@@ -73,7 +65,7 @@ export function CustomerDetail({ id }: { id: string }) {
   }
 
   const c = q.data;
-  const resources = c.resources as OwnedResource[];
+  const resources = (c.resources as OwnedResource[]).filter((r) => isCustomerResource(r.type));
 
   // Group owned resources by type, preserving the query's provider/type/name order.
   const groups = new Map<string, OwnedResource[]>();
@@ -97,7 +89,7 @@ export function CustomerDetail({ id }: { id: string }) {
           </Link>
         }
       />
-      <div className="space-y-6 p-8">
+      <div className="space-y-6 wrap-anywhere p-4 sm:p-8">
         {/* Money for the current period */}
         <div className="grid gap-4 sm:grid-cols-3">
           <Money label="Kosten" cents={c.costCents} />
@@ -210,48 +202,21 @@ export function CustomerDetail({ id }: { id: string }) {
           </section>
         )}
 
-        {/* Monitored assets */}
-        {c.assets.length > 0 && (
-          <section className="space-y-2">
-            <div className="flex items-center gap-2 text-sm font-medium">
-              <Boxes className="size-4" />
-              Überwacht ({c.assets.length})
-            </div>
-            <Card className="divide-y divide-border p-0">
-              {c.assets.map((a) => (
-                <Link
-                  key={a.id}
-                  to="/assets/$assetId"
-                  params={{ assetId: a.id }}
-                  className="flex items-center gap-2 px-4 py-2 text-sm transition-colors hover:bg-accent"
-                >
-                  <StatusDot status={a.lastStatus} />
-                  <ConnectorGlyph
-                    connectorId={a.connectorId}
-                    className="size-3.5 shrink-0 text-muted-foreground"
-                  />
-                  <span className="min-w-0 flex-1 truncate">{a.name}</span>
-                  <span className="shrink-0 text-xs text-muted-foreground">
-                    {a.lastCheckedAt ? relativeTime(a.lastCheckedAt) : "nie"}
-                  </span>
-                </Link>
-              ))}
-            </Card>
-          </section>
-        )}
-
         {/* Owned inventory, grouped by type */}
         {resources.length === 0 ? (
           <Card className="p-8 text-center text-sm text-muted-foreground">
-            Diesem Kunden ist noch nichts zugeordnet. Ressourcen auf der{" "}
-            <Link to="/customers" className="text-primary hover:underline">
-              Kundenseite
-            </Link>{" "}
-            zuordnen.
+            Noch keine Kundendienste.{" "}
+            <Link
+              to="/objects"
+              search={{ owner: "unassigned" }}
+              className="text-primary hover:underline"
+            >
+              Freie Dienste zuordnen
+            </Link>
           </Card>
         ) : (
           <section className="space-y-4">
-            <div className="text-sm font-medium">Zugeordnete Ressourcen ({resources.length})</div>
+            <div className="text-sm font-medium">Kundendienste ({resources.length})</div>
             <div className="grid gap-4 md:grid-cols-2">
               {[...groups].map(([type, list]) => (
                 <Card key={type} className="space-y-1 p-4">
@@ -259,22 +224,16 @@ export function CustomerDetail({ id }: { id: string }) {
                     <ConnectorGlyph connectorId={list[0]!.provider} className="size-3.5 shrink-0" />
                     {TYPE_LABEL[type] ?? resourceTypeLabel(type)} ({list.length})
                   </div>
-                  {list.map((r) =>
-                    CI_TYPES.has(r.type) ? (
-                      <Link
-                        key={r.id}
-                        to="/ci/$id"
-                        params={{ id: r.id }}
-                        className="block truncate rounded px-1.5 py-1 text-sm hover:bg-accent hover:underline"
-                      >
-                        {r.name}
-                      </Link>
-                    ) : (
-                      <div key={r.id} className="truncate px-1.5 py-1 text-sm">
-                        {r.name}
-                      </div>
-                    ),
-                  )}
+                  {list.map((r) => (
+                    <Link
+                      key={r.id}
+                      to="/ci/$id"
+                      params={{ id: r.id }}
+                      className="flex min-h-11 items-center wrap-anywhere rounded px-1.5 py-1 text-sm hover:bg-accent hover:underline"
+                    >
+                      {r.name}
+                    </Link>
+                  ))}
                 </Card>
               ))}
             </div>

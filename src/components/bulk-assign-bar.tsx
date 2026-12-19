@@ -50,12 +50,13 @@ export function BulkAssignBar({
   className?: string;
 }) {
   const [target, setTarget] = useState("");
+  if (!visibleCount) return null;
   const hasSelection = selectedCount > 0;
 
   return (
     <div
       className={cn(
-        "flex flex-wrap items-center gap-2 rounded-lg border border-border bg-card/95 p-2 backdrop-blur",
+        "flex flex-wrap items-center gap-2 max-sm:[&_button]:min-h-11 rounded-lg border border-border bg-card/95 p-2 backdrop-blur",
         sticky && hasSelection && "sticky bottom-3 z-20 shadow-lg",
         className,
       )}
@@ -64,7 +65,7 @@ export function BulkAssignBar({
         variant="ghost"
         size="sm"
         onClick={allSelected ? onClear : onSelectAll}
-        disabled={visibleCount === 0}
+        disabled={busy}
       >
         {allSelected ? <CheckSquare className="size-4" /> : <Square className="size-4" />}
         {allSelected ? "Auswahl aufheben" : `Alle ${visibleCount} wählen`}
@@ -83,9 +84,9 @@ export function BulkAssignBar({
         </button>
       )}
       {extra}
-      <div className="ml-auto flex min-w-0 flex-wrap items-center gap-2">
+      <div className="ml-auto flex min-w-0 max-sm:w-full flex-wrap items-center gap-2">
         <Select value={target} onValueChange={setTarget}>
-          <SelectTrigger className="h-8 w-52">
+          <SelectTrigger className="h-8 w-52 max-sm:w-full max-sm:min-h-11">
             <UserRound className="mr-2 size-3.5 text-muted-foreground" />
             <SelectValue placeholder="Kunde wählen" />
           </SelectTrigger>

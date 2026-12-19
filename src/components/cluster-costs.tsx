@@ -146,9 +146,8 @@ function Editor({ data: { hosts, period, plan } }: { data: Data }) {
             Knoten hinzufügen
           </Button>
           <p className="text-muted-foreground">
-            Der Cluster erhält einen gemeinsamen Kostenpool. Nach Abzug manueller Anteile verteilt
-            sich der Rest gleichmäßig auf alle verbleibenden aktiven Container und Postfächer des
-            Clusters. Auch Objekte ohne Kundenzuordnung zählen mit.
+            Die Clusterkosten zählen zum Eigenaufwand. Unter „Kostenverteilung“ kannst du einzelnen
+            Diensten für diesen Monat einen Anteil zuordnen.
           </p>
           <p aria-live="polite">
             {result

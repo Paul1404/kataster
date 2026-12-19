@@ -14,8 +14,9 @@ describe("matchPages", () => {
   });
 
   it("matches case-insensitively on the German label", () => {
+    expect(matchPages("vertex").map((p) => p.to)).toEqual(["/vertex"]);
     expect(matchPages("abrech").map((p) => p.to)).toEqual(["/billing"]);
-    expect(matchPages("KUNDEN").map((p) => p.to)).toEqual(["/customers"]);
+    expect(matchPages("KUNDEN").map((p) => p.to)).toEqual(["/customers", "/objects"]);
   });
 
   it("returns nothing for an unknown page", () => {
@@ -76,7 +77,7 @@ describe("buildGroups", () => {
 describe("flattenGroups and moveIndex", () => {
   it("walks rows in group order", () => {
     const rows = flattenGroups(buildGroups("kunden", EMPTY_PALETTE_DATA));
-    expect(rows.map((r) => r.id)).toEqual(["/customers"]);
+    expect(rows.map((r) => r.id)).toEqual(["/customers", "/objects"]);
   });
 
   it("wraps around in both directions", () => {

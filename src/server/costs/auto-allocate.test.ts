@@ -212,16 +212,21 @@ describe("resourceWeight", () => {
   });
 });
 
-it("splits cluster costs equally despite incompatible usage signals", () => {
+it("keeps shared Contabo and B2 infrastructure in overhead", () => {
   const served = [
+    res("backup", "backblaze", "backup", 1),
     res("a", "contabo", "container", 102400),
     res("b", "contabo", "container", 25),
     res("c", "stalwart", "mailbox", 1),
   ];
   const rows = computeAutoAllocations({
-    pools: [{ ...pool("p", "contabo", "h"), label: CLUSTER_LABEL }],
+    pools: [
+      pool("b2", "backblaze", "backup"),
+      pool("legacy", "contabo"),
+      { ...pool("p", "contabo", "h"), label: CLUSTER_LABEL },
+    ],
     resources: served,
     hostServed: new Map([["h", served]]),
   });
-  expect(rows.map((r) => r.weight)).toEqual([1 / 3, 1 / 3, 1 / 3]);
+  expect(rows).toEqual([]);
 });
