@@ -4,6 +4,7 @@
 // server and the worker so every surface reports the same numbers.
 
 import { and, asc, eq, isNull, sql } from "drizzle-orm";
+import { isCustomerResource } from "../../lib/customer-scope";
 import {
   type BillingReadiness,
   buildStatements,
@@ -14,7 +15,13 @@ import {
   suggestOwners,
   type UnassignedResource,
 } from "../costs/billing";
-import { type MarginSummary, periodOf, rollupMargin } from "../costs/margin";
+import {
+  effectiveAllocations,
+  isPlatformPool,
+  type MarginSummary,
+  periodOf,
+  rollupMargin,
+} from "../costs/margin";
 import { db } from "../db";
 import {
   contractPositions,
@@ -69,7 +76,14 @@ async function loadPeriodRows(period: string) {
         .from(customerPricing)
         .where(eq(customerPricing.period, period)),
     ]);
-  return { customerRows, resourceRows, allocRows, poolRows, positionRows, adjustmentRows };
+  return {
+    customerRows,
+    resourceRows,
+    allocRows: effectiveAllocations(period, allocRows, poolRows),
+    poolRows,
+    positionRows,
+    adjustmentRows,
+  };
 }
 
 export interface MarginReport extends MarginSummary {
@@ -88,30 +102,16 @@ export async function loadMarginReport(period = periodOf(new Date())): Promise<M
 
   const summary = rollupMargin({
     customers: customerRows.map((c) => ({ id: c.id, name: c.name })),
-    resourceOwner: new Map(resourceRows.map((r) => [r.id, r.ownerCustomerId])),
-    allocations: allocRows.map((a) => ({
-      resourceId: a.resourceId,
-      mode: a.mode,
-      amountCents: a.amountCents,
-      weight: a.weight,
-      providerCostId: a.providerCostId,
-    })),
-    pools: poolRows.map((p) => ({ id: p.id, amountCents: p.amountCents })),
+    resourceOwner: new Map(
+      resourceRows.filter((r) => isCustomerResource(r.type)).map((r) => [r.id, r.ownerCustomerId]),
+    ),
+    allocations: allocRows,
+    pools: poolRows,
     pricing: [...charges].map(([customerId, c]) => ({ customerId, amountCents: c.amountCents })),
   });
 
-  // A pool no allocation references (a second provider pool the allocator ignores,
-  // or an orphan) would otherwise vanish from the totals. Count it as overhead so
-  // money always reconciles to what you pay.
-  const allocatedPoolIds = new Set(
-    allocRows.map((a) => a.providerCostId).filter((x): x is string => Boolean(x)),
-  );
-  const uncoveredPoolCents = poolRows
-    .filter((p) => !allocatedPoolIds.has(p.id))
-    .reduce((s, p) => s + p.amountCents, 0);
-
   const kindById = new Map(customerRows.map((c) => [c.id, c.kind]));
-  let overheadCents = summary.unallocatedCostCents + uncoveredPoolCents;
+  let overheadCents = summary.unallocatedCostCents;
   const rows = summary.rows
     .filter((r) => {
       if (OVERHEAD_KINDS.has(kindById.get(r.customerId) ?? "")) {
@@ -122,14 +122,11 @@ export async function loadMarginReport(period = periodOf(new Date())): Promise<M
     })
     .sort((a, b) => a.marginCents - b.marginCents);
 
-  const totalCostCents = summary.totalCostCents + uncoveredPoolCents;
   return {
     period,
     ...summary,
     rows,
-    totalCostCents,
     unallocatedCostCents: overheadCents,
-    totalMarginCents: summary.totalChargeCents - totalCostCents,
   };
 }
 
@@ -202,7 +199,7 @@ export async function loadReadiness(period = periodOf(new Date())): Promise<Bill
     allocRows.map((a) => a.providerCostId).filter((x): x is string => Boolean(x)),
   );
   const uncoveredPools = poolRows
-    .filter((p) => !allocatedPoolIds.has(p.id))
+    .filter((p) => !isPlatformPool(p) && !allocatedPoolIds.has(p.id))
     .map((p) => ({ id: p.id, provider: p.provider, label: p.label, amountCents: p.amountCents }));
 
   return {

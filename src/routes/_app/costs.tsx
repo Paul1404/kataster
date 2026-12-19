@@ -25,6 +25,7 @@ import {
   poolGaps,
   type RowMode,
 } from "@/lib/cost-allocation-groups";
+import { isCustomerResource } from "@/lib/customer-scope";
 import {
   centsToInput,
   formatEuro,
@@ -45,17 +46,7 @@ export const Route = createFileRoute("/_app/costs")({
   component: CostsPage,
 });
 
-interface Pool {
-  id: string;
-  provider: string;
-  label: string;
-  displayLabel: string;
-  amountCents: number;
-  allocationCount: number;
-  group: "dns" | null;
-  managed: boolean;
-  source: string;
-}
+type Pool = Awaited<ReturnType<typeof orpcClient.costs.pools.list>>[number];
 
 function currentPeriod(): string {
   const d = new Date();
@@ -82,14 +73,18 @@ function CostsPage() {
   const gapCents = poolTotalCents - (summary?.totalCostCents ?? 0);
 
   async function invalidate() {
-    await Promise.all([qc.invalidateQueries({ queryKey: orpc.costs.key() })]);
+    await Promise.all(
+      [orpc.costs, orpc.billing, orpc.dashboard, orpc.customers, orpc.resources].map((api) =>
+        qc.invalidateQueries({ queryKey: api.key() }),
+      ),
+    );
   }
 
   return (
     <div>
       <PageHeader
         title="Kosten"
-        description="Gemeinsame Kosten des Vertex-Clusters und AWS-Kosten nach Anbieter und Objekt."
+        description="Monatskosten für Vertex, Backblaze B2 und AWS."
         actions={
           <>
             <Input
@@ -129,7 +124,7 @@ function CostsPage() {
               <Totals
                 label="Eigenaufwand"
                 cents={overheadCents}
-                hint="Objekte ohne Kunden, interne Objekte und Pools, die keinem Objekt zugeordnet sind."
+                hint="Nicht zugeordnete Anteile und Kosten für interne Dienste."
                 muted
               />
             </div>
@@ -152,7 +147,7 @@ function CostsPage() {
             {/* Allocations */}
             <Allocations
               period={period}
-              resources={resourcesQuery.data ?? []}
+              resources={resourcesQuery.data.filter((r) => isCustomerResource(r.type))}
               allocations={allocQuery.data ?? []}
               pools={poolsQuery.data ?? []}
               onChange={invalidate}
@@ -243,8 +238,8 @@ function ProviderCostPools({
     <section className="space-y-3">
       <h2 className="text-sm font-medium">Anbieterkosten ({formatPeriod(period)})</h2>
       <p className="text-xs text-muted-foreground">
-        Der Clusterplan und die AWS-Daten fließen in die Monatskosten ein. Die Beträge können von
-        der Anbieterrechnung abweichen. Zusätzliche Kosten gelten nur für den gewählten Monat.
+        Der Clusterplan enthält Bruttopreise. Die B2-Speicherkosten sind geschätzt. Zusätzliche
+        Kosten gelten nur für den gewählten Monat.
       </p>
       <Card className="divide-y divide-border p-0">
         {pools.length === 0 ? (
@@ -265,7 +260,25 @@ function ProviderCostPools({
                   <span className="w-9" />
                 </div>
                 {rest.map((p) => (
-                  <PoolRow key={p.id} pool={p} onRemove={remove} />
+                  <div key={p.id}>
+                    <PoolRow pool={p} onRemove={remove} />
+                    {p.breakdown && (
+                      <dl className="grid gap-2 pl-8 py-2 text-xs sm:grid-cols-3">
+                        {(
+                          [
+                            ["VPS", p.breakdown.vps],
+                            ["Netzwerk", p.breakdown.network],
+                            ["Image-Speicher", p.breakdown.storage],
+                          ] as const
+                        ).map(([name, value]) => (
+                          <div key={name} className="flex flex-wrap gap-2">
+                            <dt className="text-muted-foreground">{name}</dt>
+                            <dd className="tabular-nums">{fmt(value)}</dd>
+                          </div>
+                        ))}
+                      </dl>
+                    )}
+                  </div>
                 ))}
                 {dns.length > 0 && <DnsGroup pools={dns} />}
               </div>
@@ -327,9 +340,7 @@ function PoolRow({
       className={`flex flex-wrap items-center gap-2 rounded-md py-1.5 pr-2 text-sm hover:bg-accent ${indent ? "pl-12" : "pl-8"}`}
     >
       <span className="min-w-0 flex-1 wrap-anywhere">{pool.displayLabel}</span>
-      <span
-        className={`order-last w-full text-xs lg:order-none lg:w-auto ${pool.allocationCount === 0 ? "text-status-degraded" : "text-muted-foreground"}`}
-      >
+      <span className="order-last w-full text-xs text-muted-foreground lg:order-none lg:w-auto">
         {pool.managed ? (pool.source === "fixed" ? "Monatsplan, " : "Abgleich, ") : "Manuell, "}
         {allocationHint(pool.allocationCount)}
       </span>
@@ -429,14 +440,18 @@ function Allocations({
     <section className="space-y-3">
       <h2 className="text-sm font-medium">Kostenverteilung ({formatPeriod(period)})</h2>
       <p className="text-xs text-muted-foreground">
-        Vom gemeinsamen Vertex-Pool gehen zuerst die manuellen Anteile ab. Der Rest verteilt sich
-        gleichmäßig auf alle verbleibenden aktiven Container und Postfächer des Clusters, auch ohne
-        Kundenzuordnung. Für Route 53 trägt jede zugeordnete Domain ihre Zonenkosten.
+        Contabo und Backblaze B2 zählen zum Eigenaufwand. Mit „Poolanteil“ ordnest du einem Dienst
+        eines Kunden einen Prozentsatz für diesen Monat zu. Der Rest bleibt Eigenaufwand. Pro Dienst
+        ist ein Pool möglich. Route 53 bleibt direkt der Domain zugeordnet. Die Zuordnung ändert
+        keine Kundenpreise oder Rechnungen.
       </p>
       {gaps.map(({ id, displayLabel, gap }) => (
-        <p className="text-sm text-status-degraded" key={id}>
+        <p
+          className={gap > 0 ? "text-sm text-muted-foreground" : "text-sm text-status-degraded"}
+          key={id}
+        >
           {displayLabel}: {formatEuro(Math.abs(gap))}{" "}
-          {gap > 0 ? "nicht verteilt" : "zu viel verteilt"}
+          {gap > 0 ? "verbleiben als Eigenaufwand" : "zu viel verteilt"}
         </p>
       ))}
       <ListToolbar search={search} onSearch={setSearch} placeholder="Objekt oder Kunde suchen">
@@ -527,7 +542,7 @@ function Allocations({
 const MODE_LABEL: Record<RowMode, string> = {
   auto: "Automatisch",
   fixed: "Fester Betrag",
-  weighted: "Eigenes Gewicht",
+  weighted: "Poolanteil",
   zero: "Keine Kosten",
 };
 
@@ -547,7 +562,20 @@ function AllocationRow({
   const [fixed, setFixed] = useState(
     alloc?.amountCents != null && alloc.amountCents > 0 ? centsToInput(alloc.amountCents) : "",
   );
-  const [weight, setWeight] = useState(alloc?.weight != null ? String(alloc.weight) : "1");
+  const [draftMode, setMode] = useState(mode);
+  const [weight, setWeight] = useState(
+    alloc?.weight != null && !alloc.auto ? String(alloc.weight * 100).replace(".", ",") : "",
+  );
+  const [poolId, setPoolId] = useState(alloc?.providerCostId ?? "");
+  const direct = pools.some((p) => p.provider === "aws" && p.resourceId === resource.id);
+  const percent = /^\d+(?:[,.]\d+)?$/.test(weight.trim()) ? Number(weight.replace(",", ".")) : 0;
+  const amount = toCents(fixed);
+  const valid =
+    draftMode === "weighted"
+      ? poolId && percent > 0 && percent <= 100
+      : draftMode === "fixed"
+        ? amount != null && amount > 0
+        : true;
 
   async function run(action: () => Promise<unknown>) {
     setBusy(true);
@@ -561,35 +589,29 @@ function AllocationRow({
     }
   }
 
-  const upsertFixed = (amountCents: number) =>
-    orpcClient.costs.allocations.upsert({
-      resourceId: resource.id,
-      period,
-      mode: "fixed",
-      amountCents,
-    });
-  const upsertWeighted = (providerCostId: string, w: string) =>
-    orpcClient.costs.allocations.upsert({
-      resourceId: resource.id,
-      period,
-      mode: "weighted",
-      weight: Number.parseFloat(w.replace(",", ".")) || 0,
-      providerCostId,
-    });
-  // Start a hand weight on the pool the resource already draws from.
-  const currentPoolId = alloc?.providerCostId ?? pools[0]?.id ?? "";
-
-  function setMode(next: string) {
-    if (next === mode) return;
-    if (next === "auto") {
-      if (alloc && !alloc.auto)
-        void run(() => orpcClient.costs.allocations.remove({ id: alloc.id }));
-    } else if (next === "zero") {
-      void run(() => upsertFixed(0));
-    } else if (next === "fixed") {
-      void run(() => upsertFixed(toCents(fixed) ?? row.cents));
-    } else if (next === "weighted" && currentPoolId) {
-      void run(() => upsertWeighted(currentPoolId, weight));
+  function save() {
+    if (!valid) return;
+    if (draftMode === "auto") {
+      if (alloc) void run(() => orpcClient.costs.allocations.remove({ id: alloc.id }));
+    } else if (draftMode === "weighted") {
+      void run(() =>
+        orpcClient.costs.allocations.upsert({
+          resourceId: resource.id,
+          period,
+          mode: "weighted",
+          weight: percent / 100,
+          providerCostId: poolId,
+        }),
+      );
+    } else {
+      void run(() =>
+        orpcClient.costs.allocations.upsert({
+          resourceId: resource.id,
+          period,
+          mode: "fixed",
+          amountCents: draftMode === "zero" ? 0 : amount,
+        }),
+      );
     }
   }
 
@@ -609,64 +631,69 @@ function AllocationRow({
       <span className="w-full lg:w-40 truncate text-xs text-muted-foreground">
         {resource.ownerName ?? "ohne Kunde"}
       </span>
-      {mode === "fixed" && (
-        <Input
-          value={fixed}
-          disabled={busy}
-          onChange={(e) => setFixed(e.target.value)}
-          onBlur={() => {
-            const c = toCents(fixed);
-            if (c != null && c !== alloc?.amountCents) void run(() => upsertFixed(c));
-          }}
-          onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()}
-          placeholder="€ / Monat"
-          className="h-8 w-24 text-right tabular-nums"
-          inputMode="decimal"
-        />
-      )}
-      {mode === "weighted" && (
+      {direct && alloc?.auto ? (
+        <span className="text-xs">Route 53</span>
+      ) : (
         <>
-          <Input
-            value={weight}
-            disabled={busy}
-            onChange={(e) => setWeight(e.target.value)}
-            onBlur={() => void run(() => upsertWeighted(currentPoolId, weight))}
-            onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()}
-            placeholder="Gewicht"
-            className="h-8 w-20 text-right tabular-nums"
-            inputMode="decimal"
-            title="Anteil am Pool, 1 = 100 %"
-          />
-          <Select
-            value={currentPoolId}
-            onValueChange={(pid) => void run(() => upsertWeighted(pid, weight))}
-            disabled={busy || pools.length === 0}
-          >
-            <SelectTrigger className="h-8 w-40">
-              <SelectValue placeholder="Pool" />
+          <Select value={draftMode} onValueChange={(v) => setMode(v as RowMode)} disabled={busy}>
+            <SelectTrigger aria-label={`Verteilung für ${resource.name}`} className="h-10 w-36">
+              <SelectValue />
             </SelectTrigger>
             <SelectContent>
-              {pools.map((p) => (
-                <SelectItem key={p.id} value={p.id}>
-                  {p.displayLabel}
+              {(Object.keys(MODE_LABEL) as RowMode[]).map((m) => (
+                <SelectItem key={m} value={m} disabled={direct && m !== "auto"}>
+                  {MODE_LABEL[m]}
                 </SelectItem>
               ))}
             </SelectContent>
           </Select>
+          {draftMode === "fixed" && (
+            <Input
+              aria-label="Fester Betrag in Euro"
+              value={fixed}
+              disabled={busy}
+              onChange={(e) => setFixed(e.target.value)}
+              placeholder="€ / Monat"
+              className="w-24"
+              inputMode="decimal"
+            />
+          )}
+          {draftMode === "weighted" && (
+            <>
+              <Select value={poolId} onValueChange={setPoolId} disabled={busy}>
+                <SelectTrigger className="w-48 max-w-full" aria-label="Kostenpool">
+                  <SelectValue placeholder="Pool auswählen" />
+                </SelectTrigger>
+                <SelectContent>
+                  {pools
+                    .filter((p) => !(p.provider === "aws" && p.resourceId))
+                    .map((p) => (
+                      <SelectItem key={p.id} value={p.id}>
+                        {p.displayLabel}
+                      </SelectItem>
+                    ))}
+                </SelectContent>
+              </Select>
+              <span className="flex items-center gap-1">
+                <Input
+                  aria-label="Anteil in Prozent"
+                  className="w-20"
+                  inputMode="decimal"
+                  value={weight}
+                  onChange={(e) => setWeight(e.target.value)}
+                  disabled={busy}
+                />
+                %
+              </span>
+            </>
+          )}
+          {(draftMode !== mode || draftMode === "fixed" || draftMode === "weighted") && (
+            <Button disabled={busy || !valid} onClick={save}>
+              Speichern
+            </Button>
+          )}
         </>
       )}
-      <Select value={mode} onValueChange={setMode} disabled={busy}>
-        <SelectTrigger className="h-8 w-36">
-          <SelectValue />
-        </SelectTrigger>
-        <SelectContent>
-          {(Object.keys(MODE_LABEL) as RowMode[]).map((m) => (
-            <SelectItem key={m} value={m}>
-              {MODE_LABEL[m]}
-            </SelectItem>
-          ))}
-        </SelectContent>
-      </Select>
       <span className="w-20 shrink-0 text-right tabular-nums text-muted-foreground">
         {row.cents > 0 ? fmt(row.cents) : fmt(0)}
       </span>

@@ -248,7 +248,6 @@ merging. Rebuild images for package updates, never mutate a running deployment.
 `sync_host_inventory` for that host. Keep host credentials out of MCP arguments,
 responses and audit details; registration accepts only a SHA-256 hash.
 Preserve mailbox CI IDs and manually assigned owners when adopting Stalwart.
-A mixed host's cost pool serves both its containers and its own mailboxes.
 B2 amounts are explicitly storage estimates, never invoice or payment evidence.
 Retiring a source disables checks and closes its incidents with the retirement
 reason while retaining resources, ownership and historical cost records.
@@ -266,9 +265,11 @@ readable in storage but is not collected or shown as product functionality.
 The authenticated `costs.contabo` API stores one gross EUR plan per UTC month
 in the fixed cluster pool's metadata. A host report cannot add another charge
 for a covered node or the logical host. Carry the latest plan forward under the
-period lock. Inventory retirement does not cancel a contract. Split the remaining
-pool equally across active containers and mailboxes after manual shares because
-host reports lack comparable usage data. Unowned shares stay in overhead.
+period lock. Inventory retirement does not cancel a contract. Contabo and B2 default to
+platform overhead. Never infer costs from container or mailbox counts. Only
+explicit shares on customer services reduce overhead. Resolve weighted shares
+to cents before adding each pool's unused balance to overhead. Fixed amounts
+are separate expenses. Cost allocation never changes customer prices.
 
 B2 estimates roll forward only on inventory ingestion for the matching active
 backup with explicit `metadata.recurring` and `metadata.estimated` flags.
