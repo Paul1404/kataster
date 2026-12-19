@@ -3,6 +3,7 @@ import { createFileRoute, Link } from "@tanstack/react-router";
 import { ChevronRight, Plus, Trash2 } from "lucide-react";
 import { useState } from "react";
 import { toast } from "sonner";
+import { ClusterCosts } from "@/components/cluster-costs";
 import { ConnectorGlyph } from "@/components/connector-glyph";
 import { ListToolbar } from "@/components/list-toolbar";
 import { PageHeader } from "@/components/page-header";
@@ -21,42 +22,28 @@ import {
   type AllocationResource,
   type AllocationRowView,
   groupAllocations,
+  poolGaps,
   type RowMode,
 } from "@/lib/cost-allocation-groups";
 import {
   centsToInput,
   formatEuro,
+  formatNumber,
   formatPeriod,
   parseEuroToCents,
   resourceTypeLabel,
 } from "@/lib/format";
+import {
+  compareProviders,
+  manualProviders as PROVIDERS,
+  providerLabel,
+} from "@/lib/infrastructure";
 import { orpc, orpcClient } from "@/lib/orpc";
 import { periodScopedKey } from "@/lib/period-scope";
 
 export const Route = createFileRoute("/_app/costs")({
   component: CostsPage,
 });
-
-const PROVIDERS = [
-  "contabo",
-  "backblaze",
-  "aws",
-  "railway",
-  "hetzner",
-  "mailcow",
-  "other",
-] as const;
-const PROVIDER_LABEL: Record<string, string> = {
-  aws: "AWS",
-  hetzner: "Hetzner",
-  railway: "Railway",
-  mailcow: "Mailcow",
-  contabo: "Contabo",
-  stalwart: "Stalwart",
-  backblaze: "Backblaze B2",
-  other: "Sonstige",
-};
-const providerLabel = (p: string) => PROVIDER_LABEL[p] ?? p;
 
 interface Pool {
   id: string;
@@ -67,11 +54,12 @@ interface Pool {
   allocationCount: number;
   group: "dns" | null;
   managed: boolean;
+  source: string;
 }
 
 function currentPeriod(): string {
   const d = new Date();
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
+  return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}`;
 }
 const fmt = formatEuro;
 const toCents = parseEuroToCents;
@@ -101,7 +89,7 @@ function CostsPage() {
     <div>
       <PageHeader
         title="Kosten"
-        description="Was du den Anbietern zahlst und wie sich diese Beträge auf die Ressourcen verteilen. Was daraus je Kunde wird, steht in der Abrechnung."
+        description="Gemeinsame Kosten des Vertex-Clusters und AWS-Kosten nach Anbieter und Objekt."
         actions={
           <>
             <Input
@@ -120,47 +108,57 @@ function CostsPage() {
         }
       />
 
-      <div className="space-y-8 p-8">
-        {/* Totals */}
-        <div className="grid gap-3 sm:grid-cols-3">
-          <Totals
-            label="Anbieterkosten"
-            cents={poolTotalCents}
-            hint="Was du in diesem Monat an alle Anbieter zahlst."
-          />
-          <Totals
-            label="Kunden zugerechnet"
-            cents={customerCents}
-            hint="Landet über die Objekte bei Kunden und steht in der Abrechnung."
-          />
-          <Totals
-            label="Eigenaufwand"
-            cents={overheadCents}
-            hint="Objekte ohne Kunden, interne Objekte und Pools, die keinem Objekt zugeordnet sind."
-            muted
-          />
-        </div>
-        {summary && gapCents !== 0 && (
-          <p className="text-xs text-status-degraded">
-            {gapCents > 0
-              ? `${formatEuro(gapCents)} der Anbieterkosten sind nicht verteilt`
-              : `Es sind ${formatEuro(-gapCents)} mehr verteilt, als die Anbieter berechnen`}
-            . Ursache sind feste Beträge oder Gewichte eines Pools, die nicht 100 % ergeben; prüfe
-            die manuell verteilten Objekte unten.
-          </p>
+      <div className="space-y-8 p-4 sm:p-8">
+        {[summaryQuery, poolsQuery, allocQuery, resourcesQuery].some((q) => q.isError) ? (
+          <p role="alert">Kosten konnten nicht vollständig geladen werden.</p>
+        ) : !summary || !poolsQuery.data || !allocQuery.data || !resourcesQuery.data ? (
+          <p>Kosten werden geladen…</p>
+        ) : (
+          <>
+            <div className="grid gap-3 sm:grid-cols-3">
+              <Totals
+                label="Anbieterkosten"
+                cents={poolTotalCents}
+                hint="Erfasste Beträge einschließlich Schätzungen."
+              />
+              <Totals
+                label="Kunden zugerechnet"
+                cents={customerCents}
+                hint="Kostenanteile der Kundenobjekte vor der Abrechnung."
+              />
+              <Totals
+                label="Eigenaufwand"
+                cents={overheadCents}
+                hint="Objekte ohne Kunden, interne Objekte und Pools, die keinem Objekt zugeordnet sind."
+                muted
+              />
+            </div>
+            {summary && gapCents !== 0 && (
+              <p className="text-xs text-status-degraded">
+                {gapCents > 0
+                  ? `${formatEuro(gapCents)} der Anbieterkosten sind nicht verteilt`
+                  : `Es sind ${formatEuro(-gapCents)} mehr verteilt als erfasst`}
+                . Bitte prüfe feste Beträge und die Summe der Poolanteile.
+              </p>
+            )}
+
+            {period === currentPeriod() && <ClusterCosts period={period} />}
+            <ProviderCostPools
+              period={period}
+              pools={poolsQuery.data ?? []}
+              onChange={invalidate}
+            />
+
+            {/* Allocations */}
+            <Allocations
+              period={period}
+              resources={resourcesQuery.data ?? []}
+              allocations={allocQuery.data ?? []}
+              pools={poolsQuery.data ?? []}
+              onChange={invalidate}
+            />
+          </>
         )}
-
-        {/* Provider cost pools */}
-        <ProviderCostPools period={period} pools={poolsQuery.data ?? []} onChange={invalidate} />
-
-        {/* Allocations */}
-        <Allocations
-          period={period}
-          resources={resourcesQuery.data ?? []}
-          allocations={allocQuery.data ?? []}
-          pools={poolsQuery.data ?? []}
-          onChange={invalidate}
-        />
       </div>
     </div>
   );
@@ -199,7 +197,7 @@ function ProviderCostPools({
   pools: Pool[];
   onChange: () => Promise<void>;
 }) {
-  const [provider, setProvider] = useState<string>("hetzner");
+  const [provider, setProvider] = useState<string>(PROVIDERS[0]);
   const [label, setLabel] = useState("");
   const [amount, setAmount] = useState("");
   const [busy, setBusy] = useState(false);
@@ -240,16 +238,13 @@ function ProviderCostPools({
     if (list) list.push(p);
     else byProvider.set(p.provider, [p]);
   }
-  const providers = [...byProvider.keys()].sort(
-    (a, b) => PROVIDERS.indexOf(a as never) - PROVIDERS.indexOf(b as never),
-  );
-
+  const providers = [...byProvider.keys()].sort(compareProviders);
   return (
     <section className="space-y-3">
       <h2 className="text-sm font-medium">Anbieterkosten ({formatPeriod(period)})</h2>
       <p className="text-xs text-muted-foreground">
-        Was du diesen Monat an jeden Anbieter zahlst. Abgeglichene Pools kommen automatisch aus den
-        Anbieterkonten und werden auf Objekte verteilt; eigene Pools legst du unten an.
+        Der Clusterplan und die AWS-Daten fließen in die Monatskosten ein. Die Beträge können von
+        der Anbieterrechnung abweichen. Zusätzliche Kosten gelten nur für den gewählten Monat.
       </p>
       <Card className="divide-y divide-border p-0">
         {pools.length === 0 ? (
@@ -277,7 +272,7 @@ function ProviderCostPools({
             );
           })
         )}
-        <div className="flex items-center gap-2 p-3">
+        <div className="flex flex-wrap items-center gap-2 p-3">
           <Select value={provider} onValueChange={setProvider}>
             <SelectTrigger className="w-32">
               <SelectValue />
@@ -291,10 +286,10 @@ function ProviderCostPools({
             </SelectContent>
           </Select>
           <Input
-            placeholder="Bezeichnung (z. B. Server web.example.test)"
+            placeholder="Bezeichnung der Zusatzkosten"
             value={label}
             onChange={(e) => setLabel(e.target.value)}
-            className="flex-1"
+            className="min-w-44 flex-1"
           />
           <Input
             placeholder="€ / Monat"
@@ -329,13 +324,13 @@ function PoolRow({
 }) {
   return (
     <div
-      className={`flex items-center gap-2 rounded-md py-1.5 pr-2 text-sm hover:bg-accent ${indent ? "pl-12" : "pl-8"}`}
+      className={`flex flex-wrap items-center gap-2 rounded-md py-1.5 pr-2 text-sm hover:bg-accent ${indent ? "pl-12" : "pl-8"}`}
     >
-      <span className="min-w-0 flex-1 truncate">{pool.displayLabel}</span>
+      <span className="min-w-0 flex-1 wrap-anywhere">{pool.displayLabel}</span>
       <span
-        className={`hidden shrink-0 text-xs sm:inline ${pool.allocationCount === 0 ? "text-status-degraded" : "text-muted-foreground"}`}
+        className={`order-last w-full text-xs lg:order-none lg:w-auto ${pool.allocationCount === 0 ? "text-status-degraded" : "text-muted-foreground"}`}
       >
-        {pool.managed ? "" : "manuell · "}
+        {pool.managed ? (pool.source === "fixed" ? "Monatsplan, " : "Abgleich, ") : "Manuell, "}
         {allocationHint(pool.allocationCount)}
       </span>
       <span className="w-20 shrink-0 text-right tabular-nums text-muted-foreground">
@@ -373,7 +368,7 @@ function DnsGroup({ pools }: { pools: Pool[] }) {
           className={`size-4 shrink-0 text-muted-foreground transition-transform ${open ? "rotate-90" : ""}`}
         />
         <span className="min-w-0 flex-1 truncate">
-          Route 53 · {pools.length} {pools.length === 1 ? "Zone" : "Zonen"}
+          Route 53, {pools.length} {pools.length === 1 ? "Zone" : "Zonen"}
         </span>
         <span
           className={`hidden shrink-0 text-xs sm:inline ${unassigned > 0 ? "text-status-degraded" : "text-muted-foreground"}`}
@@ -417,11 +412,10 @@ function Allocations({
       (!q || r.name.toLowerCase().includes(q) || (r.ownerName ?? "").toLowerCase().includes(q)),
   );
   const owners = [...new Set(resources.map((r) => r.ownerName).filter(Boolean))].sort() as string[];
-  // A zone and a Railway project can share a name (untereuerheim.com); say which
-  // one a DNS group is.
   const groupPools = pools.map((p) =>
-    p.group === "dns" ? { ...p, displayLabel: `Route 53 · ${p.displayLabel}` } : p,
+    p.group === "dns" ? { ...p, displayLabel: `Route 53, ${p.displayLabel}` } : p,
   );
+  const gaps = poolGaps(pools, allocations);
   const groups = groupAllocations({ resources: shown, allocations, pools: groupPools });
   const toggle = (key: string) =>
     setOpenKeys((prev) => {
@@ -435,11 +429,16 @@ function Allocations({
     <section className="space-y-3">
       <h2 className="text-sm font-medium">Kostenverteilung ({formatPeriod(period)})</h2>
       <p className="text-xs text-muted-foreground">
-        Welches Objekt wie viel aus welchem Pool trägt. Automatisch heißt: Container nach RAM,
-        Postfächer gleichmäßig über den Mailserver, eine Domain trägt ihre DNS-Kosten, alles andere
-        gleichmäßig über den Pool seines Anbieters. Ein fester Betrag, ein eigenes Gewicht oder
-        „Keine Kosten“ überschreibt das für dieses Objekt.
+        Vom gemeinsamen Vertex-Pool gehen zuerst die manuellen Anteile ab. Der Rest verteilt sich
+        gleichmäßig auf alle verbleibenden aktiven Container und Postfächer des Clusters, auch ohne
+        Kundenzuordnung. Für Route 53 trägt jede zugeordnete Domain ihre Zonenkosten.
       </p>
+      {gaps.map(({ id, displayLabel, gap }) => (
+        <p className="text-sm text-status-degraded" key={id}>
+          {displayLabel}: {formatEuro(Math.abs(gap))}{" "}
+          {gap > 0 ? "nicht verteilt" : "zu viel verteilt"}
+        </p>
+      ))}
       <ListToolbar search={search} onSearch={setSearch} placeholder="Objekt oder Kunde suchen">
         <Select value={providerFilter} onValueChange={setProviderFilter}>
           <SelectTrigger className="w-36">
@@ -447,7 +446,7 @@ function Allocations({
           </SelectTrigger>
           <SelectContent>
             <SelectItem value="all">Alle Anbieter</SelectItem>
-            {PROVIDERS.map((p) => (
+            {[...new Set(resources.map((r) => r.provider))].sort(compareProviders).map((p) => (
               <SelectItem key={p} value={p}>
                 {providerLabel(p)}
               </SelectItem>
@@ -495,7 +494,7 @@ function Allocations({
                       className="size-3.5 shrink-0 text-muted-foreground"
                     />
                   )}
-                  <span className="min-w-0 flex-1 truncate font-medium">{g.title}</span>
+                  <span className="min-w-0 flex-1 wrap-anywhere font-medium">{g.title}</span>
                   <span className="hidden shrink-0 text-xs text-muted-foreground sm:inline">
                     {g.rows.length === 1 ? "1 Objekt" : `${g.rows.length} Objekte`}
                   </span>
@@ -595,18 +594,19 @@ function AllocationRow({
   }
 
   return (
-    <div className="flex items-center gap-2 py-1 pl-10 pr-3 text-sm hover:bg-accent">
+    <div className="flex flex-wrap items-center gap-2 py-2 pl-3 lg:pl-10 pr-3 text-sm hover:bg-accent">
       <ConnectorGlyph
         connectorId={resource.provider}
         className="size-3.5 shrink-0 text-muted-foreground"
       />
-      <span className="min-w-0 flex-1 truncate" title={resource.name}>
+      <span className="min-w-0 basis-4/5 lg:flex-1 wrap-anywhere" title={resource.name}>
         {resource.name}
         <span className="ml-2 text-xs text-muted-foreground">
-          {resourceTypeLabel(resource.type)}
+          {resourceTypeLabel(resource.type)}{" "}
+          {alloc?.weight != null && `${formatNumber(alloc.weight * 100)} %`}
         </span>
       </span>
-      <span className="hidden w-40 shrink-0 truncate text-xs text-muted-foreground md:block">
+      <span className="w-full lg:w-40 truncate text-xs text-muted-foreground">
         {resource.ownerName ?? "ohne Kunde"}
       </span>
       {mode === "fixed" && (
@@ -668,7 +668,7 @@ function AllocationRow({
         </SelectContent>
       </Select>
       <span className="w-20 shrink-0 text-right tabular-nums text-muted-foreground">
-        {row.cents > 0 ? fmt(row.cents) : "–"}
+        {row.cents > 0 ? fmt(row.cents) : fmt(0)}
       </span>
     </div>
   );

@@ -1,6 +1,8 @@
 import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 import { persistCheckResult } from "../checks/persist";
 import { refreshAutoAllocations } from "../costs/auto-allocate";
+import { carryPlan, lockPeriod, members } from "../costs/contabo";
+import { periodOf } from "../costs/margin";
 import { db } from "../db";
 import { assets } from "../db/schema/assets";
 import { providerCosts } from "../db/schema/costs";
@@ -36,7 +38,7 @@ export async function registerHostToken(hostname: string, tokenHash: string) {
 export async function ingestHostSnapshot(input: unknown, actor: string) {
   const snapshot = parseHostSnapshot(input);
   const observedAt = new Date(snapshot.observedAt);
-  const period = snapshot.observedAt.slice(0, 7);
+  const period = periodOf(observedAt);
   const result = await db.transaction(async (tx) => {
     await tx.execute(
       sql`select pg_advisory_xact_lock(hashtext(${`host-inventory:${snapshot.hostname}`}))`,
@@ -102,13 +104,17 @@ export async function ingestHostSnapshot(input: unknown, actor: string) {
       name: snapshot.hostname,
       metadata: { provider: "contabo", os: snapshot.os, source: "managed-host" },
     });
+    await lockPeriod(tx, period);
+    const plan = await carryPlan(tx, period);
+    const covered = plan != null && members(plan).includes(hostId);
+    const summary = summarizeHost(snapshot, new Date(), covered);
     const hostOwner = all.find((r) => r.id === hostId)?.ownerCustomerId ?? null;
     await tx
       .insert(resourceSources)
       .values({
         resourceId: hostId,
         source: "managed-host",
-        data: { provider: "Contabo", ...summarizeHost(snapshot).raw },
+        data: { provider: "Contabo", ...summary.raw },
         lastSeenAt: observedAt,
       })
       .onConflictDoUpdate({
@@ -247,7 +253,12 @@ export async function ingestHostSnapshot(input: unknown, actor: string) {
         .where(and(eq(mailboxes.assetId, asset!.id), inArray(mailboxes.address, staleAddresses)));
 
     for (const [provider, amountCents, resourceId, label] of [
-      ["contabo", snapshot.hostMonthlyCents, hostId, `Contabo ${snapshot.hostname}`],
+      [
+        "contabo",
+        covered ? undefined : snapshot.hostMonthlyCents,
+        hostId,
+        `Contabo ${snapshot.hostname}`,
+      ],
       [
         "backblaze",
         snapshot.backupMonthlyCents,
@@ -298,13 +309,15 @@ export async function ingestHostSnapshot(input: unknown, actor: string) {
       hostId,
       mailboxes: snapshot.mailboxes.length,
       containers: snapshot.containers.length,
-      costsComplete: snapshot.hostMonthlyCents != null && snapshot.backupMonthlyCents != null,
+      costsComplete: !summary.raw.missingCosts,
+      summary,
     };
   });
   await scheduleAsset(result.assetId, 900);
-  await persistCheckResult(result.assetId, summarizeHost(snapshot));
-  await refreshAutoAllocations(period);
-  return result;
+  const { summary, ...response } = result;
+  await persistCheckResult(result.assetId, summary);
+  if (period === periodOf(new Date())) await refreshAutoAllocations(period);
+  return response;
 }
 
 export async function retireInfrastructure(

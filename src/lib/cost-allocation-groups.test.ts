@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { type AllocationEntry, groupAllocations, rowMode } from "./cost-allocation-groups";
+import {
+  type AllocationEntry,
+  groupAllocations,
+  poolGaps,
+  rowMode,
+} from "./cost-allocation-groups";
 
 const alloc = (over: Partial<AllocationEntry>): AllocationEntry => ({
   id: "a",
@@ -76,4 +81,19 @@ describe("groupAllocations", () => {
     });
     expect(g!.rows.map((r) => r.resource.name)).toEqual(["Zeta", "Alpha", "Beta"]);
   });
+});
+
+it("reports offsetting pool gaps separately and leaves unused pools in overhead", () => {
+  const pools = ["a", "b", "c"].map((id) => ({
+    id,
+    displayLabel: id,
+    provider: "contabo",
+    amountCents: 100,
+  }));
+  expect(
+    poolGaps(pools, [
+      alloc({ providerCostId: "a", cents: 110 }),
+      alloc({ providerCostId: "b", cents: 90 }),
+    ]).map((p) => p.gap),
+  ).toEqual([-10, 10]);
 });

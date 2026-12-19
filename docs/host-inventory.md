@@ -68,3 +68,22 @@ Anzahl täglicher Vollbackups: restic dedupliziert. Zum 25.10.2026 nennt Backbla
 Versionen, Downloadüberschreitungen, Wechselkurs und Steuern können die Rechnung
 ändern. Quellen: https://www.backblaze.com/cloud-storage/pricing und
 https://stalw.art/docs/ref/object/account/ .
+
+### Monatliche Clusterkosten
+
+`costs.contabo.get` liefert die aktiven Hosts und den letzten Kostenplan.
+`costs.contabo.save` nimmt für den laufenden UTC-Monat (`period`) den logischen
+Host (`clusterId`), die physischen Knoten (`nodes`, jeweils `resourceId`,
+`serverCents` und `networkCents`) sowie einmalig pro Monat den gemeinsamen
+Imagespeicher (`imageStorageCents`) entgegen. Alle Beträge sind Bruttowerte
+in Eurocent. Nur laufende Vertragspositionen erfassen. Der Plan ist kein
+Rechnungsbeleg. Bei Vertragsänderungen den Plan anpassen. Fehlende Berichte
+beenden keine Verträge.
+
+Der erste Abgleich im neuen Monat übernimmt den letzten Plan. Die enthaltenen
+Hosts erzeugen keine zusätzlichen Einzelkosten. Bestehende automatische
+Hostpreise werden im laufenden Monat ersetzt. Manuelle Zuweisungen auf diesen
+Einzelpools müssen vorher geklärt werden. Nach manuellen Anteilen verteilt
+Kataster den Rest gleichmäßig auf aktive Container und Postfächer des logischen
+Hosts. Für diese Objekte liegen keine vergleichbaren Verbrauchswerte vor.
+Anteile ohne Eigentümer zählen zum Eigenaufwand.

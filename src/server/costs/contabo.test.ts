@@ -1,0 +1,148 @@
+import { call } from "@orpc/server";
+import { eq } from "drizzle-orm";
+import { expect, it, vi } from "vitest";
+import { loadMarginReport } from "../billing/service";
+import { db, pool } from "../db";
+import { costAllocations, providerCosts } from "../db/schema/costs";
+import { customers } from "../db/schema/customers";
+import { resourceHistory, resources } from "../db/schema/resources";
+import { ingestHostSnapshot } from "../host-inventory/service";
+import { costsRouter } from "../orpc/routers/costs.router";
+import { pruneStaleCIs } from "../resources/ci";
+import { assignOwnerWithHistory } from "../resources/history";
+import { refreshAutoAllocations } from "./auto-allocate";
+import { clusterTotal, writePlan } from "./contabo";
+
+vi.mock("../auth", () => ({
+  auth: { api: { getSession: async () => ({ user: {}, session: {} }) } },
+}));
+vi.mock("../checks/persist", () => ({ persistCheckResult: vi.fn() }));
+vi.mock("../queue/schedule", () => ({ scheduleAsset: vi.fn() }));
+
+const plan = {
+  clusterId: "c",
+  nodes: [
+    { resourceId: "a", serverCents: 501, networkCents: 50 },
+    { resourceId: "b", serverCents: 400, networkCents: 50 },
+  ],
+  imageStorageCents: 102,
+};
+it("counts shared storage once and rejects duplicate or invalid line items before writing", async () => {
+  expect(clusterTotal(plan)).toBe(1103);
+  for (const change of [
+    { clusterId: "a" },
+    { nodes: [...plan.nodes, ...plan.nodes] },
+    { imageStorageCents: -1 },
+    { imageStorageCents: 2147483647 },
+  ]) {
+    await expect(writePlan({} as never, "2030-01", { ...plan, ...change })).rejects.toMatchObject({
+      code: "BAD_REQUEST",
+    });
+  }
+});
+
+// Only run against a freshly migrated disposable database on a local socket.
+it.skipIf(!process.env.KATASTER_TEST_SOCKET)(
+  "reconciles host reports, manual shares and rollover",
+  async () => {
+    const socket = process.env.KATASTER_TEST_SOCKET;
+    expect(socket).toMatch(/^\/tmp\/katastercost\.[a-zA-Z0-9]+$/);
+    expect(process.env.DATABASE_URL).toBe(`postgresql:///kataster_cost_test?host=${socket}`);
+    expect(await db.select().from(resources)).toHaveLength(0);
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(new Date("2030-01-15T12:00:00Z"));
+      const report = (host: string, price?: number) =>
+        ingestHostSnapshot(
+          {
+            hostname: `${host}.example.test`,
+            observedAt: new Date().toISOString(),
+            os: "Linux",
+            mailboxes: [],
+            backup: null,
+            hostMonthlyCents: price,
+            containers:
+              host === "cluster"
+                ? ["x", "y", "z"].map((name) => ({
+                    name,
+                    site: "example",
+                    image: "test",
+                    state: "running",
+                  }))
+                : [],
+          },
+          "worker",
+        );
+      const cluster = await report("cluster", 500);
+      const a = await report("one", 800);
+      const b = await report("two");
+      const context = { headers: new Headers() };
+      const { get, save } = costsRouter.contabo;
+      const { period, hosts } = await call(get, undefined, { context });
+      expect(hosts).toHaveLength(3);
+      const input = {
+        period,
+        clusterId: cluster.hostId,
+        nodes: plan.nodes.map((n, i) => ({ ...n, resourceId: i ? a.hostId : b.hostId })),
+        imageStorageCents: plan.imageStorageCents,
+      };
+      await call(save, input, { context });
+      const [first] = await db.select().from(providerCosts);
+      const [workload] = await db.select().from(resources).where(eq(resources.name, "x"));
+      await db.insert(customers).values({ id: "owner", name: "Example" });
+      await assignOwnerWithHistory({
+        resourceIds: [workload!.id],
+        customerId: "owner",
+        actor: "worker",
+      });
+      await db
+        .update(costAllocations)
+        .set({ auto: false, weight: 0.25 })
+        .where(eq(costAllocations.resourceId, workload!.id));
+      vi.setSystemTime(new Date("2030-01-15T12:01:00Z"));
+      await call(save, input, { context });
+      expect((await report("one", 999)).costsComplete).toBe(true);
+      expect((await report("cluster")).costsComplete).toBe(true);
+      expect(await db.select().from(providerCosts)).toMatchObject([
+        { id: first!.id, amountCents: 1103 },
+      ]);
+      expect(await loadMarginReport(period)).toMatchObject({
+        totalCostCents: 1103,
+        unallocatedCostCents: 827,
+        rows: [{ costCents: 276 }],
+      });
+      expect(await db.select().from(resourceHistory)).toHaveLength(1);
+      vi.setSystemTime(new Date("2030-02-01T00:01:00Z"));
+      await Promise.all([refreshAutoAllocations("2030-02"), report("two", 999)]);
+      expect(await loadMarginReport("2030-02")).toMatchObject({ totalCostCents: 1103 });
+      await call(save, { ...input, period: "2030-02", imageStorageCents: 99 }, { context });
+      expect(await loadMarginReport("2030-02")).toMatchObject({ totalCostCents: 1100 });
+      expect(await loadMarginReport(period)).toMatchObject({ totalCostCents: 1103 });
+      await expect(call(save, input, { context })).rejects.toMatchObject({ code: "BAD_REQUEST" });
+      // Losing inventory does not cancel a contract or rewrite earlier months.
+      vi.setSystemTime(new Date("2030-03-01T00:01:00Z"));
+      await db.insert(providerCosts).values({
+        provider: "other",
+        period: "2029-12",
+        label: "Prior host",
+        source: "metered",
+        amountCents: 20,
+        resourceId: a.hostId,
+      });
+      await pruneStaleCIs(new Date("2030-02-20T00:00:00Z"));
+      await refreshAutoAllocations("2030-03");
+      expect(await loadMarginReport("2030-03")).toMatchObject({
+        totalCostCents: 1100,
+        unallocatedCostCents: 1100,
+        rows: [],
+      });
+      expect(await db.select().from(providerCosts)).toHaveLength(4);
+      expect(
+        await db.select().from(costAllocations).where(eq(costAllocations.period, period)),
+      ).toHaveLength(3);
+    } finally {
+      vi.useRealTimers();
+      await pool.end();
+    }
+  },
+);

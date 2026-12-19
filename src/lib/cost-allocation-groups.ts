@@ -1,3 +1,4 @@
+import { compareProviders } from "./infrastructure";
 // Pure grouping for the Kostenverteilung list on /costs. Tested in
 // cost-allocation-groups.test.ts.
 
@@ -56,7 +57,16 @@ export interface AllocationGroup {
   cents: number;
 }
 
-const PROVIDER_ORDER = ["aws", "hetzner", "railway", "mailcow", "other"];
+export function poolGaps(pools: AllocationPool[], allocations: AllocationEntry[]) {
+  const assigned = new Map<string, number>();
+  for (const a of allocations)
+    if (a.providerCostId && a.mode === "weighted")
+      assigned.set(a.providerCostId, (assigned.get(a.providerCostId) ?? 0) + a.cents);
+  return pools
+    .filter((p) => assigned.has(p.id))
+    .map((p) => ({ ...p, gap: p.amountCents - (assigned.get(p.id) ?? 0) }))
+    .filter((p) => p.gap !== 0);
+}
 
 /**
  * One group per pool (in provider order, then by amount), then "Feste Beträge"
@@ -96,14 +106,10 @@ export function groupAllocations(input: {
   }
 
   const rank = (g: AllocationGroup) => (g.key === "none" ? 2 : g.key === "fixed" ? 1 : 0);
-  const providerRank = (g: AllocationGroup) => {
-    const i = PROVIDER_ORDER.indexOf(g.pool?.provider ?? "");
-    return i === -1 ? PROVIDER_ORDER.length : i;
-  };
   const groups = [...byKey.values()].sort(
     (a, b) =>
       rank(a) - rank(b) ||
-      providerRank(a) - providerRank(b) ||
+      compareProviders(a.pool?.provider ?? "", b.pool?.provider ?? "") ||
       b.cents - a.cents ||
       a.title.localeCompare(b.title, "de"),
   );
