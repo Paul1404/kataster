@@ -1,4 +1,5 @@
 import { and, eq, inArray, lt, sql } from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
 import { periodOf } from "../costs/margin";
 import { db } from "../db";
 import { providerCosts } from "../db/schema/costs";
@@ -143,6 +144,34 @@ export async function reconcileDomain(
   return created!.id;
 }
 
+type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
+
+// Include hosts retired before backup reconciliation existed. Lock parents first,
+// matching ingestion so a concurrent report can reactivate both rows together.
+export async function retireHostBackups(tx: Tx, actor: string, hostIds?: string[]) {
+  const parent = alias(resources, "parent");
+  const backups = await tx
+    .select({ id: resources.id })
+    .from(parent)
+    .innerJoin(resources, eq(resources.parentResourceId, parent.id))
+    .where(
+      and(
+        eq(parent.type, "host"),
+        eq(parent.status, "decommissioned"),
+        hostIds && inArray(parent.id, hostIds),
+        eq(resources.type, "backup"),
+        eq(resources.provider, "backblaze"),
+        eq(resources.status, "active"),
+        sql`${resources.metadata}->>'source' = 'managed-host'`,
+      ),
+    )
+    .for("update", { of: parent });
+  return setResourceStatus(
+    { resourceIds: backups.map((b) => b.id), status: "decommissioned", actor },
+    tx,
+  );
+}
+
 /**
  * Sweep CIs and facets no source has confirmed since `cutoff`. Host/Domain CIs are
  * global (no connection scope), so the per-connection pruneStale in sync.ts can't
@@ -152,31 +181,38 @@ export async function reconcileDomain(
  * preserves the CI and its historical pool references.
  */
 export async function pruneStaleCIs(cutoff: Date): Promise<void> {
-  const stale = await db
-    .select({ id: resources.id })
-    .from(resources)
-    .where(
-      and(
-        inArray(resources.type, ["host", "domain"]),
-        eq(resources.status, "active"),
-        lt(resources.lastSeenAt, cutoff),
-      ),
-    );
-  const staleIds = stale.map((r) => r.id);
-  if (staleIds.length > 0) {
-    // Missing inventory does not cancel the recurring contract or its snapshots.
-    await db
-      .delete(providerCosts)
+  await db.transaction(async (tx) => {
+    const stale = await tx
+      .select({ id: resources.id })
+      .from(resources)
       .where(
         and(
-          inArray(providerCosts.resourceId, staleIds),
-          eq(providerCosts.period, periodOf(new Date())),
-          eq(providerCosts.source, "metered"),
-          sql`not exists (select 1 from cost_allocations ca where ca.provider_cost_id = "provider_costs"."id" and not ca.auto)`,
+          inArray(resources.type, ["host", "domain"]),
+          eq(resources.status, "active"),
+          lt(resources.lastSeenAt, cutoff),
         ),
+      )
+      .for("update");
+    const staleIds = stale.map((r) => r.id);
+    if (staleIds.length > 0) {
+      // Missing inventory does not cancel the recurring contract or its snapshots.
+      await tx
+        .delete(providerCosts)
+        .where(
+          and(
+            inArray(providerCosts.resourceId, staleIds),
+            eq(providerCosts.period, periodOf(new Date())),
+            eq(providerCosts.source, "metered"),
+            sql`not exists (select 1 from cost_allocations ca where ca.provider_cost_id = "provider_costs"."id" and not ca.auto)`,
+          ),
+        );
+      await setResourceStatus(
+        { resourceIds: staleIds, status: "decommissioned", actor: "worker" },
+        tx,
       );
-    await setResourceStatus({ resourceIds: staleIds, status: "decommissioned", actor: "worker" });
-  }
+    }
+    await retireHostBackups(tx, "worker");
+  });
   // Facets whose source stopped reporting, on CIs that otherwise persist.
   await db.delete(resourceSources).where(lt(resourceSources.lastSeenAt, cutoff));
 }

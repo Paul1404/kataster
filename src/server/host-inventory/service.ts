@@ -2,7 +2,7 @@ import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 import { persistCheckResult } from "../checks/persist";
 import { refreshAutoAllocations } from "../costs/auto-allocate";
 import { backupLabel, carryBackupEstimate } from "../costs/backblaze";
-import { carryPlan, lockPeriod, members } from "../costs/contabo";
+import { carryPlan, lockPeriod } from "../costs/contabo";
 import { periodOf } from "../costs/margin";
 import { db } from "../db";
 import { assets } from "../db/schema/assets";
@@ -14,8 +14,9 @@ import { mcpTokens } from "../db/schema/mcp-tokens";
 import { resourceSources } from "../db/schema/resource-sources";
 import { resources } from "../db/schema/resources";
 import { scheduleAsset, unscheduleAsset, unscheduleMailPoll } from "../queue/schedule";
+import { retireHostBackups } from "../resources/ci";
 import { recordResourceHistory, setResourceStatus } from "../resources/history";
-import { parseHostSnapshot, summarizeHost } from "./schema";
+import { containerMetadata, parseHostSnapshot, summarizeHost, vertexHost } from "./schema";
 
 export async function registerHostToken(hostname: string, tokenHash: string) {
   const [existing] = await db.select().from(mcpTokens).where(eq(mcpTokens.tokenHash, tokenHash));
@@ -98,22 +99,33 @@ export async function ingestHostSnapshot(input: unknown, actor: string) {
       activeIds.add(row!.id);
       return row!.id;
     }
-    const hostId = await upsert({
-      type: "host",
-      provider: "other",
-      externalId: snapshot.hostname,
-      name: snapshot.hostname,
-      metadata: { provider: "contabo", os: snapshot.os, source: "managed-host" },
-    });
     await lockPeriod(tx, period);
     const plan = await carryPlan(tx, period);
-    const covered = plan != null && members(plan).includes(hostId);
+    const host = all.find(
+      (r) => r.type === "host" && r.provider === "other" && r.externalId === snapshot.hostname,
+    );
+    const vertex = vertexHost(plan, host?.id);
+    const hostId = await upsert(
+      {
+        type: "host",
+        provider: "other",
+        externalId: snapshot.hostname,
+        name: snapshot.hostname,
+        metadata: {
+          provider: "contabo",
+          os: snapshot.os,
+          source: "managed-host",
+          hostname: snapshot.hostname,
+          vertex,
+        },
+      },
+      host,
+    );
     const estimate =
       snapshot.backup && snapshot.backupMonthlyCents == null
         ? await carryBackupEstimate(tx, snapshot.hostname, period)
         : null;
-    const summary = summarizeHost(snapshot, new Date(), covered, !!estimate);
-    const hostOwner = all.find((r) => r.id === hostId)?.ownerCustomerId ?? null;
+    const summary = summarizeHost(snapshot, new Date(), vertex, !!estimate);
     await tx
       .insert(resourceSources)
       .values({
@@ -210,17 +222,13 @@ export async function ingestHostSnapshot(input: unknown, actor: string) {
           .values({ assetId: asset!.id, name, active: true, mailboxCount: count });
     }
     for (const container of snapshot.containers) {
-      const domainOwner = container.domain
-        ? all.find((r) => r.type === "domain" && r.externalId === container.domain)?.ownerCustomerId
-        : null;
       await upsert({
         type: "container",
         provider: "contabo",
         externalId: `${snapshot.hostname}/${container.site}/${container.name}`,
         name: container.name,
         parentResourceId: hostId,
-        ownerCustomerId: domainOwner ?? hostOwner,
-        metadata: { ...container, source: "managed-host", hostname: snapshot.hostname },
+        metadata: containerMetadata(snapshot.hostname, container, vertex),
       });
     }
     let backupId: string | null = null;
@@ -230,7 +238,6 @@ export async function ingestHostSnapshot(input: unknown, actor: string) {
         provider: "backblaze",
         externalId: `${snapshot.hostname}/mail`,
         name: `B2-Backup ${snapshot.hostname}`,
-        ownerCustomerId: hostOwner,
         parentResourceId: hostId,
         metadata: {
           ...snapshot.backup,
@@ -260,7 +267,7 @@ export async function ingestHostSnapshot(input: unknown, actor: string) {
     for (const [provider, amountCents, resourceId, label] of [
       [
         "contabo",
-        covered ? undefined : snapshot.hostMonthlyCents,
+        vertex ? undefined : snapshot.hostMonthlyCents,
         hostId,
         `Contabo ${snapshot.hostname}`,
       ],
@@ -326,7 +333,10 @@ export async function retireInfrastructure(
   actor: string,
   reason: string,
 ) {
-  await setResourceStatus({ resourceIds, status: "decommissioned", actor });
+  const retired = await db.transaction(async (tx) => {
+    const count = await setResourceStatus({ resourceIds, status: "decommissioned", actor }, tx);
+    return count + (await retireHostBackups(tx, actor, resourceIds));
+  });
   if (assetIds.length)
     await db.update(assets).set({ enabled: false }).where(inArray(assets.id, assetIds));
   for (const id of assetIds) {
@@ -344,5 +354,5 @@ export async function retireInfrastructure(
       .set({ active: false })
       .where(inArray(mailDomains.assetId, assetIds));
   }
-  return { resourcesRetired: resourceIds.length, checksDisabled: assetIds.length };
+  return { resourcesRetired: retired, checksDisabled: assetIds.length };
 }
