@@ -118,3 +118,70 @@ describe("buildAwsReport", () => {
     );
   });
 });
+
+describe("daily Cost Explorer usage", () => {
+  const prior = { ...row("DNS-Queries", "15"), day: "2026-04-15" };
+  const partial = { ...row("DNS-Queries", "0.5"), day: "2026-04-16" };
+
+  it("counts partial charges once and taxes only the unbooked forecast increment", () => {
+    const usage = [prior, partial, { ...row("", "3.10", "Tax"), day: partial.day }];
+    expect(buildAwsReport({ ...sample, usage }, empty)).toMatchObject({
+      actualUsd: "18.6",
+      actualCents: 1711,
+      forecastCents: 3312,
+      operatingCents: 3312,
+      dnsCents: 2760,
+      sharedCents: 552,
+    });
+  });
+
+  it("keeps a spike in today's usage without consuming other meters or future days", () => {
+    const usage = [
+      prior,
+      { ...partial, usd: "5" },
+      { ...row("KMS-Keys", "15", "AWS Key Management Service"), day: prior.day },
+    ];
+    expect(buildAwsReport({ ...sample, usage }, empty)).toMatchObject({
+      actualUsd: "35",
+      forecastCents: 5888,
+      operatingCents: 5888,
+      dnsCents: 3128,
+      kmsCents: 2760,
+    });
+  });
+
+  it("never forecasts below the amount already booked on the final UTC day", () => {
+    const usage = [prior, { ...partial, day: "2026-04-30", usd: "20" }];
+    expect(
+      buildAwsReport({ ...sample, observedAt: "2026-05-01T01:00:00+02:00", usage }, empty),
+    ).toMatchObject({
+      actualCents: 3220,
+      forecastCents: 3220,
+      operatingCents: 3220,
+    });
+  });
+
+  it("does not extrapolate a partial day without prior data", () => {
+    expect(buildAwsReport({ ...sample, usage: [partial] }, empty)).toMatchObject({
+      actualCents: 46,
+      forecastCents: null,
+      operatingCents: 46,
+    });
+  });
+
+  it("projects metered operations and leaves unfamiliar charges fixed", () => {
+    const usage = [
+      row("EU-HybridInvocation", "1", "AWS Systems Manager"),
+      row("EU-Automation-StepCount", "1", "AWS Systems Manager"),
+      row("EU-ReadCapacityUnit-Hrs", "1", "Amazon DynamoDB"),
+      row("EU-WriteCapacityUnit-Hrs", "1", "Amazon DynamoDB"),
+      row("EU-UnknownCount", "1", "AWS Systems Manager"),
+    ].map((entry) => ({ ...entry, day: prior.day }));
+    expect(buildAwsReport({ ...sample, usage }, empty)).toMatchObject({
+      actualCents: 460,
+      forecastCents: 828,
+      operatingCents: 828,
+      sharedCents: 828,
+    });
+  });
+});
