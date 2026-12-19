@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { AlertTriangle, ArrowRight, CheckCircle2, History, Info, OctagonAlert } from "lucide-react";
+import { AwsCosts } from "@/components/aws-costs";
 import { PageHeader } from "@/components/page-header";
 import { SourceCoverage } from "@/components/source-coverage";
 import { Card } from "@/components/ui/card";
@@ -60,9 +61,13 @@ function DashboardPage() {
           </h2>
           <div className="grid grid-cols-2 gap-2 sm:gap-4 lg:grid-cols-4">
             <MoneyTile
-              label="Kosten"
+              label="Betriebskosten"
               value={data ? formatEuro(data.money.costCents) : null}
-              hint="Erfasste Kosten inklusive Schätzungen."
+              hint={
+                data?.money.awsReport
+                  ? "AWS auf den vollen Monat umgelegt."
+                  : "Erfasste Kosten inklusive Schätzungen."
+              }
             />
             <MoneyTile
               label="Berechnet"
@@ -72,7 +77,7 @@ function DashboardPage() {
             <MoneyTile
               label="Marge"
               value={data ? formatEuro(data.money.marginCents) : null}
-              hint="Berechnet minus Kosten."
+              hint="Berechnet abzüglich Betriebskosten."
               tone={data && data.money.marginCents < 0 ? "negative" : "default"}
             />
             <MoneyTile
@@ -82,6 +87,8 @@ function DashboardPage() {
             />
           </div>
         </section>
+
+        {data && <AwsCosts compact report={data.money.awsReport} />}
 
         <section>
           <h2 className="mb-3 text-sm font-medium text-muted-foreground">Offene Kundenaufgaben</h2>

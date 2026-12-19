@@ -3,6 +3,7 @@ import { createFileRoute, Link } from "@tanstack/react-router";
 import { ChevronRight, Plus, Trash2 } from "lucide-react";
 import { useState } from "react";
 import { toast } from "sonner";
+import { AwsCosts } from "@/components/aws-costs";
 import { ClusterCosts } from "@/components/cluster-costs";
 import { ConnectorGlyph } from "@/components/connector-glyph";
 import { ListToolbar } from "@/components/list-toolbar";
@@ -112,9 +113,13 @@ function CostsPage() {
           <>
             <div className="grid gap-3 sm:grid-cols-3">
               <Totals
-                label="Anbieterkosten"
+                label="Betriebskosten"
                 cents={poolTotalCents}
-                hint="Erfasste Beträge einschließlich Schätzungen."
+                hint={
+                  summary.awsReport
+                    ? "Alle Anbieter mit AWS für den vollen Monat."
+                    : "Erfasste Anbieterbeträge inklusive Schätzungen."
+                }
               />
               <Totals
                 label="Kunden zugerechnet"
@@ -137,6 +142,7 @@ function CostsPage() {
               </p>
             )}
 
+            <AwsCosts report={summary.awsReport} />
             {period === currentPeriod() && <ClusterCosts period={period} />}
             <ProviderCostPools
               period={period}
