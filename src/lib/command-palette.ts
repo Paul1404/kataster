@@ -6,13 +6,13 @@ import { resourceTypeLabel } from "./format";
 /** Every page the palette can jump to. `to` stays a literal for typed routing. */
 export const PALETTE_PAGES = [
   { to: "/dashboard", label: "Übersicht" },
-  { to: "/objects", label: "Objekte" },
   { to: "/customers", label: "Kunden" },
+  { to: "/objects", label: "Kundenobjekte" },
   { to: "/billing", label: "Abrechnung" },
   { to: "/costs", label: "Kosten" },
   { to: "/domains", label: "Mail-Domains" },
   { to: "/sources", label: "Datenquellen" },
-  { to: "/hosts", label: "Hosts" },
+  { to: "/vertex", label: "Vertex" },
   { to: "/ci", label: "Domains" },
   { to: "/connections", label: "Verbindungen" },
   { to: "/settings", label: "Einstellungen" },
