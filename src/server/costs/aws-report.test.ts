@@ -185,3 +185,61 @@ describe("daily Cost Explorer usage", () => {
     });
   });
 });
+
+describe("inventory-based AWS forecast", () => {
+  const inventory = { health: { count: 2, features: 0 }, dnssecKeys: 3 };
+  const usage = [
+    row("Health-Check-Non-AWS", "3"),
+    row("Health-Check-Option-Non-AWS", "6"),
+    row("us-east-1-KMS-Keys", "4", "AWS Key Management Service"),
+    row("EUC1-HybridInvocation", "2", "AWS Systems Manager"),
+    row("AWS-Automation-StepCount", "1", "AWS Systems Manager"),
+  ].map((r) => ({ ...r, day: "2026-04-02" }));
+  const data = { ...sample, usage, inventory, ssmSince: "2026-04-16" };
+  it("preserves cash and uses the deployed count, not the consolidation scenario", () => {
+    expect(buildAwsReport(data, empty)).toMatchObject({
+      actualCents: 1600 * 0.92,
+      forecastCents: 1679,
+      operatingCents: 414,
+      singleKeyOperatingCents: 230,
+      kmsCents: 276,
+    });
+    const zero = buildAwsReport(
+      { ...data, inventory: { health: { count: 0, features: 0 }, dnssecKeys: 0 } },
+      empty,
+    );
+    expect(zero.operatingCents).toBe(0);
+    expect(zero.forecastCents).toBe(zero.actualCents);
+  });
+  it("keeps historical cash and projects only post-change automation", () => {
+    const report = buildAwsReport(
+      {
+        ...data,
+        ssmSince: "2026-04-11",
+        usage: [...usage, { ...usage[3]!, day: "2026-04-13", usd: "0.5" }],
+      },
+      empty,
+    );
+    expect(report.operatingCents).toBe(690);
+    expect(report.forecastCents).toBe(1863);
+  });
+  it("falls back on incomplete reads and leaves unrelated KMS charges alone", () => {
+    const other = { ...usage[2]!, usageType: "eu-west-1-KMS-Keys", usd: "1" };
+    const r = buildAwsReport(
+      { ...data, usage: [...usage, other], inventory: { ...inventory, health: null } },
+      empty,
+    );
+    expect(r.kmsCents).toBe(460);
+    expect(r.warnings.join(" ")).toContain("Route-53");
+    expect(r.operatingCents).toBe(2116);
+  });
+  it("does not charge a partial day twice or project beyond a closed period", () => {
+    const r = buildAwsReport(
+      { ...data, usage: [...usage, { ...usage[0]!, day: "2026-04-16", usd: "0.05" }] },
+      empty,
+    );
+    expect(r.forecastCents).toBe(1679);
+    const closed = buildAwsReport({ ...data, observedAt: "2026-05-02T00:00:00Z" }, empty);
+    expect(closed.forecastCents).toBe(closed.actualCents);
+  });
+});

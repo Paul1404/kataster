@@ -149,3 +149,13 @@ rate and remains shared overhead. DNS charges are divided across hosted
 zones. Private and unmatched shares stay with the account, as do health
 checks and KMS. Changing a cost estimate never changes contract prices or
 issued invoices.
+
+Enable inventory-based forecasting only when Route 53 checks use external
+endpoint rates and all billed us-east-1 keys serve DNSSEC. The daily import
+needs `route53:ListHealthChecks`, `route53:ListHostedZones` and
+`route53:GetDNSSEC`. It counts each referenced KMS key once, so a detached
+key that remains billable is outside this estimate. A failed inventory read
+falls back to metered usage. The separate one-key estimate has no effect on
+margins. After retiring SSM jobs, set the consumption start date to the first
+full UTC day under the new schedule. Until three full days are available,
+only reported SSM activity since the change enters the operating estimate.

@@ -12,6 +12,7 @@ import * as v from "valibot";
 import type { AwsMetering } from "../../costs/aws-model";
 import { defineConnector } from "../define";
 import type { CheckResult, DiscoveredAsset } from "../types";
+import { costInventory } from "./cost-inventory";
 import {
   type ApexFlags,
   analyzeRecordSets,
@@ -84,6 +85,26 @@ const AwsConfig = v.object({
       ),
     ),
     false,
+  ),
+  forecastInventory: v.optional(
+    v.pipe(
+      v.boolean(),
+      v.title("Aktuellen Bestand für die Prognose verwenden"),
+      v.description(
+        "Alle Route-53-Prüfungen betreffen externe Ziele. In us-east-1 dienen alle kostenpflichtigen KMS-Schlüssel ausschließlich DNSSEC.",
+      ),
+    ),
+    false,
+  ),
+  ssmSince: v.optional(
+    v.pipe(
+      v.union([v.literal(""), v.pipe(v.string(), v.isoDate())]),
+      v.title("SSM-Verbrauch ab (JJJJ-MM-TT, UTC)"),
+      v.description(
+        "Erster voller Tag nach einer Änderung der Automatisierung. Frühere Ausgaben bleiben erhalten.",
+      ),
+    ),
+    "",
   ),
   sesRegion: v.optional(
     v.pipe(
@@ -740,6 +761,20 @@ export const awsConnector = defineConnector({
       ),
     );
 
+    const cost = raw.cost as { metering?: AwsMetering } | undefined;
+    if (cost?.metering) {
+      if (config.forecastInventory)
+        cost.metering.inventory = await costInventory(
+          new Route53Client({ region: secrets.region, credentials: credentials(secrets) }),
+          ctx.signal,
+        );
+      if (
+        config.ssmSince &&
+        config.ssmSince <= ctx.now.toISOString().slice(0, 10) &&
+        config.ssmSince.startsWith(cost.metering.period)
+      )
+        cost.metering.ssmSince = config.ssmSince;
+    }
     const latencyMs = Math.round(performance.now() - start);
     const criticalFindings = findings.filter(
       (f) => f.severity === "critical" && !serviceErrors.includes(f.zone),

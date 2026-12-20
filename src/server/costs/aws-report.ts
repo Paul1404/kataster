@@ -62,7 +62,7 @@ export function buildAwsReport(
     );
 
   // Sum signed decimal strings at a common precision before any currency rounding.
-  const places = usage.reduce((n, row) => Math.max(n, row.usd.split(".")[1]?.length ?? 0), 0);
+  const places = usage.reduce((n, row) => Math.max(n, row.usd.split(".")[1]?.length ?? 0), 6);
   const scale = 10n ** BigInt(places);
   const totals = {
     tax: 0n,
@@ -80,8 +80,26 @@ export function buildAwsReport(
       kind: "query" | "health" | "kms" | "variable";
       completed: bigint;
       partial: bigint;
+      baselineDays: number;
     }
   >();
+  const { inventory, ssmSince } = metering;
+  const checks = inventory?.health;
+  const keyCount = inventory?.dnssecKeys;
+  if (inventory && !checks)
+    warnings.push(
+      "Route-53-Prüfungen nicht vollständig erfasst. Die Schätzung folgt dem bisherigen Verbrauch.",
+    );
+  if (inventory && keyCount == null)
+    warnings.push(
+      "DNSSEC-Schlüssel nicht vollständig erfasst. Die Schätzung folgt dem bisherigen KMS-Verbrauch.",
+    );
+  const ssmDays = ssmSince ? elapsed - (Date.parse(ssmSince) - start) / 86400000 : 0;
+  if (ssmSince && ssmDays < 3)
+    warnings.push(
+      "Seit der SSM-Umstellung sind noch keine drei vollen Tage vergangen. Nur bereits gemeldeter SSM-Verbrauch ist berücksichtigt.",
+    );
+  const partial = { health: 0n, kms: 0n };
   let actual = 0n;
   let positive = 0n;
   let health = 0n;
@@ -94,9 +112,33 @@ export function buildAwsReport(
     if (kind === "health") health += amount;
     if (kind !== "tax" && amount > 0n) positive += amount;
     if (kind === "once" || (amount < 0n && kind !== "tax" && kind !== "registrar")) continue;
+    // Retired meters remain in expenditure. Only the current inventory determines future charges.
+    if (kind === "health" && checks && row.usageType.endsWith("Non-AWS")) {
+      if (row.day === today) partial.health += amount;
+      continue;
+    }
+    if (kind === "kms" && keyCount != null && row.usageType === "us-east-1-KMS-Keys") {
+      if (row.day === today) partial.kms += amount;
+      continue;
+    }
+    const resetSsm =
+      row.service === "AWS Systems Manager" &&
+      /HybridInvocation|Automation-(StepCount|ScriptDuration|StepDuration)/i.test(row.usageType);
+    if (ssmSince && row.day && resetSsm) {
+      if (row.day < ssmSince) continue;
+      if (ssmDays < 3) {
+        totals.fixed += amount;
+        continue;
+      }
+    }
     if (kind === "query" || kind === "health" || kind === "kms" || kind === "variable") {
       const key = JSON.stringify([row.service, row.usageType]);
-      const meter = meters.get(key) ?? { kind, completed: 0n, partial: 0n };
+      const meter = meters.get(key) ?? {
+        kind,
+        completed: 0n,
+        partial: 0n,
+        baselineDays: ssmSince && row.day && resetSsm ? ssmDays : 0,
+      };
       if (row.day && row.day >= today) meter.partial += amount;
       else meter.completed += amount;
       meters.set(key, meter);
@@ -106,7 +148,30 @@ export function buildAwsReport(
   // Variable totals use observed days as their denominator. Today's bookings
   // consume only today's expected spend for the same meter, never future days.
   let extra = 0n;
-  for (const { kind, completed, partial } of meters.values()) {
+  // Standard Route 53 non-AWS endpoint prices and customer-managed KMS key storage.
+  // Never apply them to KMS requests, other regions or the prior month's cash.
+  function addInventory(kind: "health" | "kms", cents: number) {
+    const monthly = (BigInt(cents) * scale) / 100n;
+    totals[kind] += monthly * observed;
+    if (remaining > 0n) {
+      const day = BigInt(days);
+      const booked = partial[kind] * day;
+      // biome-ignore lint/complexity/useMathMinMax: Math.min cannot compare BigInt values.
+      const future = monthly * remaining - (booked > monthly ? monthly : booked);
+      if (future > 0n) extra += (future * observed) / BigInt(days);
+    }
+  }
+  if (checks) addInventory("health", checks.count * 75 + checks.features * 200);
+  if (keyCount != null) addInventory("kms", keyCount * 100);
+  for (const { kind, completed, partial, baselineDays } of meters.values()) {
+    if (baselineDays) {
+      const rate = completed / BigInt(baselineDays);
+      const future =
+        remaining > 0n ? rate * (remaining - 1n) + (partial < rate ? rate - partial : 0n) : 0n;
+      extra += future * observed;
+      totals[kind] += rate * BigInt(days) * observed;
+      continue;
+    }
     const bookedToday = partial * observed;
     // biome-ignore lint/complexity/useMathMinMax: Math.min cannot compare BigInt values.
     const covered = bookedToday < completed ? bookedToday : completed;
@@ -158,9 +223,19 @@ export function buildAwsReport(
     observedAt,
     estimated,
     usdToEur: USD_TO_EUR,
+    ...(inventory ? { inventory } : {}),
+    ...(ssmSince ? { ssmSince } : {}),
     actualUsd: decimal(actual, places),
     actualCents,
     operatingCents,
+    ...(keyCount && keyCount > 1
+      ? {
+          singleKeyOperatingCents: round(
+            (net - BigInt(keyCount - 1) * scale * fx * observed) * gross,
+            denominator * base,
+          ),
+        }
+      : {}),
     forecastCents,
     taxCents: eur(totals.tax),
     registrarCents: eur(totals.registrar),

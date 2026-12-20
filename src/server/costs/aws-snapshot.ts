@@ -3,6 +3,13 @@ import type { AwsReport } from "./aws-model";
 
 const cents = v.pipe(v.number(), v.integer());
 const reportSchema = v.object({
+  inventory: v.optional(
+    v.object({
+      health: v.nullable(v.object({ count: cents, features: cents })),
+      dnssecKeys: v.nullable(cents),
+    }),
+  ),
+  ssmSince: v.optional(v.pipe(v.string(), v.isoDate())),
   period: v.string(),
   observedAt: v.pipe(v.string(), v.isoTimestamp()),
   estimated: v.boolean(),
@@ -10,6 +17,7 @@ const reportSchema = v.object({
   actualUsd: v.string(),
   actualCents: cents,
   operatingCents: cents,
+  singleKeyOperatingCents: v.optional(cents),
   forecastCents: v.nullable(cents),
   taxCents: cents,
   registrarCents: cents,

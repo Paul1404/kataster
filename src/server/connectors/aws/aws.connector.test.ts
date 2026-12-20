@@ -27,6 +27,7 @@ function client() {
 
 vi.mock("@aws-sdk/client-route-53", () => ({
   Route53Client: client(),
+  ListHealthChecksCommand: cmd("ListHealthChecks"),
   ListHostedZonesCommand: cmd("ListHostedZones"),
   ListResourceRecordSetsCommand: cmd("ListResourceRecordSets"),
   GetDNSSECCommand: cmd("GetDNSSEC"),
@@ -290,7 +291,13 @@ describe("awsConnector", () => {
 
 describe("AWS billing", () => {
   const check = (
-    options: { reconcilePreviousCost?: boolean; pullCost?: boolean; pullRegistry?: boolean } = {},
+    options: {
+      forecastInventory?: boolean;
+      ssmSince?: string;
+      reconcilePreviousCost?: boolean;
+      pullCost?: boolean;
+      pullRegistry?: boolean;
+    } = {},
     now = ctx.now,
   ) =>
     awsConnector.check(
@@ -320,6 +327,54 @@ describe("AWS billing", () => {
   };
   const TimePeriod = { Start: "2026-06-28", End: "2026-06-29" };
   const empty = { ResultsByTime: [{ TimePeriod, Groups: [], Estimated: false }] };
+
+  it("counts paginated health options and unique signing keys without retaining identifiers", async () => {
+    setMocks({
+      GetCostAndUsage: () => empty,
+      ViewBilling: () => ({ BillingRecords: [] }),
+      ListHealthChecks: ({ Marker }) =>
+        Marker
+          ? { HealthChecks: [{ HealthCheckConfig: { Type: "TCP" } }] }
+          : {
+              IsTruncated: true,
+              NextMarker: "next",
+              HealthChecks: [
+                {
+                  HealthCheckConfig: {
+                    Type: "HTTPS_STR_MATCH",
+                    RequestInterval: 10,
+                    MeasureLatency: true,
+                  },
+                },
+              ],
+            },
+      ListHostedZones: ({ Marker }) =>
+        Marker
+          ? { HostedZones: [{ Id: "B" }] }
+          : { HostedZones: [{ Id: "A" }], IsTruncated: true, NextMarker: "more" },
+      GetDNSSEC: () => ({
+        Status: { ServeSignature: "SIGNING" },
+        KeySigningKeys: [{ KmsArn: "shared" }],
+      }),
+    });
+    const report = await check({ forecastInventory: true, ssmSince: "2026-06-22" });
+    expect(report.raw.cost).toMatchObject({
+      metering: {
+        ssmSince: "2026-06-22",
+        inventory: { health: { count: 2, features: 4 }, dnssecKeys: 1 },
+      },
+    });
+    expect(JSON.stringify(report.raw.cost)).not.toContain("shared");
+  });
+
+  it("does not mistake an unavailable inventory for retired resources", async () => {
+    setMocks({ GetCostAndUsage: () => empty, ViewBilling: () => ({ BillingRecords: [] }) });
+    const report = await check({ forecastInventory: true, ssmSince: "2026-05-01" });
+    expect(report.raw.cost).toMatchObject({
+      metering: { inventory: { health: null, dnssecKeys: null } },
+    });
+    expect(JSON.stringify(report.raw.cost)).not.toContain("ssmSince");
+  });
 
   it("sums exact usage across pages before rounding and enriches registrar history", async () => {
     const ce = vi.fn(({ NextPageToken }) =>
