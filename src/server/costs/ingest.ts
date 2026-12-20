@@ -150,7 +150,12 @@ async function saveAwsPeriod(
         "Die bisherigen Domainanteile bleiben bis zum nächsten vollständigen Abgleich erhalten.",
       );
     }
-    const report = buildAwsReport(metering, coverage);
+    const report = buildAwsReport(
+      closing && previous
+        ? { ...metering, inventory: previous.inventory, ssmSince: previous.ssmSince }
+        : metering,
+      coverage,
+    );
     const billed = report.domains
       .filter((d) => d.billedAt.startsWith(period))
       .reduce((sum, d) => sum + d.amountCents, 0);

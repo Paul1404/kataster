@@ -293,3 +293,10 @@ Run the AWS PostgreSQL integration test on an empty migrated local
 `kataster_aws_test` database with `KATASTER_AWS_TEST_SOCKET` set to a private
 `/tmp/katasteraws.XXXXXXXX` socket directory and
 `DATABASE_URL=postgresql:///kataster_aws_test?host=$KATASTER_AWS_TEST_SOCKET`.
+
+The AWS source setting `forecastInventory` assumes external Route 53 health
+checks and DNSSEC-only customer key storage in us-east-1. Count distinct KMS
+ARNs across public zones, including inactive keys still referenced. Keep
+the single-key scenario out of allocations and cash. `ssmSince` selects the
+first full UTC day after an automation change for that month's projection.
+Never apply a new inventory to a prior month during reconciliation.

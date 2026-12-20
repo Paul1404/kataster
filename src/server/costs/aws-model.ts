@@ -1,5 +1,15 @@
+export interface AwsCostInventory {
+  health: { count: number; features: number } | null;
+  dnssecKeys: number | null;
+}
+
+export interface AwsForecastBasis {
+  inventory?: AwsCostInventory;
+  ssmSince?: string;
+}
+
 // Cost Explorer amounts retain their decimal precision until the period is reconciled.
-export interface AwsMetering {
+export interface AwsMetering extends AwsForecastBasis {
   period: string;
   observedAt: string;
   estimated: boolean;
@@ -27,7 +37,7 @@ export interface AwsDomainTerm {
 }
 
 // All three views describe AWS alone. Only operating costs feed customer margins.
-export interface AwsReport {
+export interface AwsReport extends AwsForecastBasis {
   period: string;
   observedAt: string;
   estimated: boolean;
@@ -35,6 +45,7 @@ export interface AwsReport {
   actualUsd: string;
   actualCents: number;
   operatingCents: number;
+  singleKeyOperatingCents?: number;
   forecastCents: number | null;
   taxCents: number;
   registrarCents: number;

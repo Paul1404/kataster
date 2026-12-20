@@ -148,6 +148,38 @@ export function AwsCosts({
           </div>
         ))}
       </dl>
+      {(report.inventory || report.ssmSince) && (
+        <div className="space-y-1 text-xs text-muted-foreground">
+          {report.inventory?.health && (
+            <p>
+              {formatNumber(report.inventory.health.count)} externe Route-53-Prüfungen.{" "}
+              {formatNumber(report.inventory.health.features)} kostenpflichtige Zusatzfunktionen.
+            </p>
+          )}
+          {report.inventory?.dnssecKeys != null && (
+            <p>
+              DNSSEC-Schlüssel in us-east-1: {formatNumber(report.inventory.dnssecKeys)}. Gemeinsam
+              genutzte Schlüssel zählen einmal.
+            </p>
+          )}
+          {report.singleKeyOperatingCents != null && (
+            <p className="font-medium text-foreground">
+              Mit einem gemeinsamen DNSSEC-Schlüssel lägen die monatlichen AWS-Betriebskosten bei{" "}
+              {formatEuro(report.singleKeyOperatingCents)}.
+            </p>
+          )}
+          {report.ssmSince && (
+            <p>
+              SSM-Verbrauch ab {formatDate(`${report.ssmSince}T12:00:00Z`)}. Frühere Gebühren
+              bleiben in den Ausgaben enthalten.
+            </p>
+          )}
+          <p>
+            Die Betriebskosten verwenden den aktuellen Bestand für den ganzen Monat. Die
+            Ausgabenprognose berücksichtigt Änderungen nur für die verbleibende Zeit.
+          </p>
+        </div>
+      )}
       {report.warnings.length > 0 && (
         <details className="rounded-md bg-muted px-3 text-xs">
           <summary className="cursor-pointer py-3.5 font-medium text-status-degraded">
