@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { containerMetadata, parseHostSnapshot, summarizeHost, vertexHost } from "./schema";
+import {
+  containerMetadata,
+  hostProvider,
+  parseHostSnapshot,
+  summarizeHost,
+  vertexHost,
+} from "./schema";
 
 const now = new Date("2026-10-25T12:00:00Z");
 const snapshot = {
@@ -24,6 +30,13 @@ const snapshot = {
   },
 };
 describe("authoritative host inventory", () => {
+  it("preserves existing exporters and identifies Hetzner without guessing costs", () => {
+    expect(hostProvider(parseHostSnapshot(snapshot, now)).id).toBe("contabo");
+    const edge = parseHostSnapshot({ ...snapshot, hostProvider: "hetzner" }, now);
+    expect(hostProvider(edge)).toEqual({ id: "hetzner", label: "Hetzner" });
+    expect(summarizeHost(edge, now).raw.missingCosts).toBe(true);
+    expect(() => parseHostSnapshot({ ...snapshot, hostProvider: "invalid" }, now)).toThrow();
+  });
   it("represents a physical node without inventing a backup", () => {
     const physical = parseHostSnapshot(
       { ...snapshot, mailboxes: [], containers: [], backup: null },

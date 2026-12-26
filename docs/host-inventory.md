@@ -103,3 +103,8 @@ den letzten Schätzwert, sofern der Exporter keinen Preis liefert. Ein neuer
 Exporterpreis ersetzt die Schätzung und beendet die Fortschreibung.
 Abrechnungszeitraum und Umrechnungskurs der Ausgangsschätzung bleiben in
 den Metadaten. Eine Schätzung belegt keine Zahlung.
+
+Für Hetzner setzt der Exporter `hostProvider` auf `hetzner`. Ohne dieses
+Feld gilt weiterhin `contabo`. Bei einem Anbieterwechsel einen eigenen
+Hostnamen und Token verwenden, damit die alte Kostenhistorie erhalten
+bleibt. Fehlende Kosten bleiben offen.
