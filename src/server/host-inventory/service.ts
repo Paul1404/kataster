@@ -16,7 +16,13 @@ import { resources } from "../db/schema/resources";
 import { scheduleAsset, unscheduleAsset, unscheduleMailPoll } from "../queue/schedule";
 import { retireHostBackups } from "../resources/ci";
 import { recordResourceHistory, setResourceStatus } from "../resources/history";
-import { containerMetadata, parseHostSnapshot, summarizeHost, vertexHost } from "./schema";
+import {
+  containerMetadata,
+  hostProvider,
+  parseHostSnapshot,
+  summarizeHost,
+  vertexHost,
+} from "./schema";
 
 export async function registerHostToken(hostname: string, tokenHash: string) {
   const [existing] = await db.select().from(mcpTokens).where(eq(mcpTokens.tokenHash, tokenHash));
@@ -39,6 +45,7 @@ export async function registerHostToken(hostname: string, tokenHash: string) {
 
 export async function ingestHostSnapshot(input: unknown, actor: string) {
   const snapshot = parseHostSnapshot(input);
+  const providerInfo = hostProvider(snapshot);
   const observedAt = new Date(snapshot.observedAt);
   const period = periodOf(observedAt);
   const result = await db.transaction(async (tx) => {
@@ -104,7 +111,7 @@ export async function ingestHostSnapshot(input: unknown, actor: string) {
     const host = all.find(
       (r) => r.type === "host" && r.provider === "other" && r.externalId === snapshot.hostname,
     );
-    const vertex = vertexHost(plan, host?.id);
+    const vertex = providerInfo.id === "contabo" ? vertexHost(plan, host?.id) : undefined;
     const hostId = await upsert(
       {
         type: "host",
@@ -112,7 +119,7 @@ export async function ingestHostSnapshot(input: unknown, actor: string) {
         externalId: snapshot.hostname,
         name: snapshot.hostname,
         metadata: {
-          provider: "contabo",
+          provider: providerInfo.id,
           os: snapshot.os,
           source: "managed-host",
           hostname: snapshot.hostname,
@@ -131,7 +138,7 @@ export async function ingestHostSnapshot(input: unknown, actor: string) {
       .values({
         resourceId: hostId,
         source: "managed-host",
-        data: { provider: "Contabo", ...summary.raw },
+        data: { provider: providerInfo.label, ...summary.raw },
         lastSeenAt: observedAt,
       })
       .onConflictDoUpdate({
@@ -224,7 +231,7 @@ export async function ingestHostSnapshot(input: unknown, actor: string) {
     for (const container of snapshot.containers) {
       await upsert({
         type: "container",
-        provider: "contabo",
+        provider: providerInfo.id,
         externalId: `${snapshot.hostname}/${container.site}/${container.name}`,
         name: container.name,
         parentResourceId: hostId,
@@ -266,10 +273,10 @@ export async function ingestHostSnapshot(input: unknown, actor: string) {
 
     for (const [provider, amountCents, resourceId, label] of [
       [
-        "contabo",
+        providerInfo.id,
         vertex ? undefined : snapshot.hostMonthlyCents,
         hostId,
-        `Contabo ${snapshot.hostname}`,
+        `${providerInfo.label} ${snapshot.hostname}`,
       ],
       ["backblaze", snapshot.backupMonthlyCents, backupId, backupLabel(snapshot.hostname)],
     ] as const) {

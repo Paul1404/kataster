@@ -10,6 +10,7 @@ export const Hostname = v.pipe(
 );
 export const HostSnapshotSchema = v.strictObject({
   hostname: Hostname,
+  hostProvider: v.optional(v.picklist(["contabo", "hetzner"])),
   observedAt: v.pipe(v.string(), v.isoTimestamp()),
   os: text,
   mailboxes: v.pipe(
@@ -61,6 +62,12 @@ export function parseHostSnapshot(input: unknown, now = new Date()): HostSnapsho
   return snapshot;
 }
 
+export function hostProvider(snapshot: HostSnapshot) {
+  return snapshot.hostProvider === "hetzner"
+    ? ({ id: "hetzner", label: "Hetzner" } as const)
+    : ({ id: "contabo", label: "Contabo" } as const);
+}
+
 export function vertexHost(plan?: ClusterPlan, hostId?: string) {
   if (!plan || !hostId) return undefined;
   const { clusterId } = plan;
@@ -98,7 +105,7 @@ export function summarizeHost(
     latencyMs: null,
     message: stale
       ? "Hostinventar seit über 45 Minuten nicht aktualisiert"
-      : `${snapshot.mailboxes.length} Stalwart-Postfächer, ${snapshot.containers.length} Container${missingCosts ? "; Contabo-/B2-Kosten noch unvollständig" : ""}`,
+      : `${snapshot.mailboxes.length} Stalwart-Postfächer, ${snapshot.containers.length} Container${missingCosts ? ". Hosting- oder Backupkosten noch unvollständig" : ""}`,
     raw: {
       vertex,
       hostname: snapshot.hostname,
